@@ -1,0 +1,52 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Build outputs
+build/
+dist/
+out/
+*.o
+*.elf
+*.bin
+*.hex
+*.map
+
+# STM32CubeIDE
+Debug/
+Release/
+.settings/
+*.launch
+
+# Logs / flight data
+*.log
+logs/
+*.csv.bak
+
+# Secrets
+.env
+*.pem
+
+# Borje local index
+.borje/index.sqlite*
+
+# Agent / Borje local files (not published)
+.borje/
+.claude/
+.mcp.json
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+.borjeignore
