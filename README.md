@@ -17,7 +17,7 @@ TEKNOFEST yüksek irtifa roketi görev yükü yazılım ekibi ortak reposu.
 embedded/        stm32/, communication/
 vision/          camera/, detection/, segmentation/
 navigation/      lidar/, imu/, gnss/, landing_zone/
-ground_station/  gui/, telemetry/, logging/
+ground_station/  gui/, telemetry/, session_logging/
 common/          protocol/, data_types/
 tests/
 docs/
