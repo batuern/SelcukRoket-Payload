@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  pr-title:
+    name: PR başlık formatı
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Başlık [BATU|HALIME|ELIF|SUMEYRA] ... olmalı
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if ! echo "$TITLE" | grep -Eq '^\[(BATU|HALIME|ELIF|SUMEYRA)\] .+'; then
+            echo "::error::PR başlığı '[ISIM] aciklama' formatında olmalı. Örnek: [HALIME] OpenCV kamera yakalama"
+            exit 1
+          fi
+
+  python:
+    name: Python kontrolleri
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Sözdizimi / derleme
+        run: python -m compileall -q .
+      - name: Protokol örnekleri güncel mi
+        run: |
+          if [ -f common/protocol/packet.py ]; then
+            python -I common/protocol/packet.py
+            git diff --exit-code common/protocol/examples.md
+          else
+            echo "common/protocol/packet.py yok, atlandı"
+          fi
+      - name: Testler (varsa)
+        run: |
+          if find tests -name 'test_*.py' | grep -q .; then
+            pip install pytest
+            python -m pytest tests
+          else
+            echo "tests/ altında test yok, atlandı"
+          fi
