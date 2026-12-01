@@ -41,11 +41,18 @@ jobs:
           else
             echo "common/protocol/packet.py yok, atlandı"
           fi
+      - name: Qt sistem kütüphaneleri (GUI testleri için)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 libglib2.0-0
       - name: Testler (varsa)
+        env:
+          QT_QPA_PLATFORM: offscreen
         run: |
           if find tests -name 'test_*.py' | grep -q .; then
             pip install pytest
-            python -m pytest tests
+            [ -f ground_station/requirements.txt ] && pip install -r ground_station/requirements.txt
+            python -m pytest tests -rs
           else
             echo "tests/ altında test yok, atlandı"
           fi
