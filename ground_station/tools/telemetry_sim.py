@@ -2,8 +2,8 @@
 
     python -m ground_station.tools.telemetry_sim --hatali            # TCP: socket://127.0.0.1:50007
     python -m ground_station.tools.telemetry_sim --hatali --loop     # bitince baştan başlar
-    python -m ground_station.tools.telemetry_sim --hz 3              # düşük hız testi (< 5 Hz)
-    python -m ground_station.tools.telemetry_sim --camera-dir kamera # kamera karesi dosyaları da yazar
+    python -m ground_station.tools.telemetry_sim --hz 3              # düşük hız: COMM_LATENCY
+    python -m ground_station.tools.telemetry_sim --hz 1              # 2 Hz altı: COMM_LOST
     python -m ground_station.tools.telemetry_sim --port COM5         # seri porttan gönder
 
 Uçuş (10 Hz'de): 0-2 sn IDLE, 2-4 ARMED, 4-9 ASCENT, 9-10 APOGEE, sonra DESCENT, LANDED.
@@ -18,7 +18,6 @@ Uçuş (10 Hz'de): 0-2 sn IDLE, 2-4 ARMED, 4-9 ASCENT, 9-10 APOGEE, sonra DESCEN
     her 6 sn  bozuk veri (sırayla: CRC hatası, yarım paket, çöp bayt)
 """
 import argparse
-import os
 import random
 import socket
 import struct
@@ -31,17 +30,11 @@ EVENT_OF_STATE = {ARMED: 0x01, ASCENT: 0x02, APOGEE: 0x03, DESCENT: 0x04, LANDED
 GROUND_M, TOP_M = 1000.0, 1500.0         # deniz seviyesine göre
 LANDED_STEPS = 50                        # indikten sonra 5 sn daha gönder
 
-# 1x1 piksellik geçerli PNG (kamera karesi yerine)
-TINY_PNG = bytes.fromhex(
-    "89504e470d0a1a0a0000000d4948445200000001000000010806000000"
-    "1f15c4890000000d49444154789c6360000002000154a24f5d0000000049454e44ae426082")
-
-
-def steps(hatali, camera_dir=None, rng=random):
+def steps(hatali, rng=random):
     """Her adımda (0,1 sn) gönderilecek parçaların listesini ve ek sessizliği (adım) üretir."""
     seq = 0
     alt, lat, lon = GROUND_M, 38.0247, 32.5069
-    state, frame, landed = IDLE, 0, 0
+    state, landed = IDLE, 0
     i = 0
 
     def frame_bytes(ptype, payload):
@@ -71,12 +64,6 @@ def steps(hatali, camera_dir=None, rng=random):
             arg = round(alt / 10) if state == APOGEE else 0
             out.append(frame_bytes(proto.TYPE_EVENT, struct.pack("<BH", EVENT_OF_STATE[state], arg)))
 
-        if i % 5 == 0:                                        # 2 Hz kamera
-            frame += 1
-            if camera_dir:
-                with open(os.path.join(camera_dir, f"frame_{frame:05d}.png"), "wb") as f:
-                    f.write(TINY_PNG)
-
         gnss_ok = not (hatali and 200 <= i < 230)
         if gnss_ok:                                           # kayıpta konum eski değerde kalır
             lat += rng.uniform(-2e-6, 5e-6)
@@ -93,7 +80,7 @@ def steps(hatali, camera_dir=None, rng=random):
         telemetry = frame_bytes(proto.TYPE_TELEMETRY, proto.telemetry(
             state, lat, lon, alt, (rng.gauss(0, .02), rng.gauss(0, .02), 1.0),
             (rng.gauss(0, 1), rng.gauss(0, 1), 0), (rng.gauss(0, 3), rng.gauss(0, 3), 120.0),
-            lidar, frame & 0xFFFF, score, round(8200 - i), (0x01 if gnss_ok else 0) | 0x02))
+            lidar, 0, score, round(8200 - i), 0x01 if gnss_ok else 0))   # FRAME kullanılmıyor
         out.append(telemetry)
         if i % 10 == 0:                                       # 1 Hz
             out.append(frame_bytes(proto.TYPE_HEARTBEAT, struct.pack("<BH", state, 0)))
@@ -115,10 +102,10 @@ def steps(hatali, camera_dir=None, rng=random):
         i += 1
 
 
-def stream(send, hatali, loop, camera_dir, period):
+def stream(send, hatali, loop, period):
     while True:
         next_t = time.monotonic()
-        for out, silence in steps(hatali, camera_dir):
+        for out, silence in steps(hatali):
             for raw in out:
                 send(raw)
             # sleep(period) yerine hedef zamana bekle: Windows'ta hız kaymasın
@@ -136,12 +123,9 @@ def main():
     ap.add_argument("--tcp-port", type=int, default=50007)
     ap.add_argument("--hatali", action="store_true", help="hata senaryolarını oynat")
     ap.add_argument("--loop", action="store_true", help="bitince baştan başla")
-    ap.add_argument("--camera-dir", help="kamera karelerinin yazılacağı klasör")
     ap.add_argument("--hz", type=float, default=10, help="telemetri hızı")
     args = ap.parse_args()
-    if args.camera_dir:
-        os.makedirs(args.camera_dir, exist_ok=True)
-    options = (args.hatali, args.loop, args.camera_dir, 1 / args.hz)
+    options = (args.hatali, args.loop, 1 / args.hz)
 
     if args.port:
         import serial

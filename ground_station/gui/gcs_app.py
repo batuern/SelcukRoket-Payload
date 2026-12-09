@@ -7,10 +7,14 @@ Görev yükü Ground Station (PySide6). Depo kökünden çalıştırılır:
 
 Yapı:
     SerialReader (ayrı thread)                 --sinyal-->  GroundStation (arayüz)
-    - bayt okur, çerçeveye ayırır, çözer                    - panelleri günceller
-    - HER baytı diske yazar (session_log.py)                - 200 ms'de bir bayatlık/hız kontrolü
-    - seq ile kayıp paket tespit eder                       - olayları events.log'a yazar
+    - bayt okur, çerçeveye ayırır, çözer                    - değerleri gösterir (bayatsa NO DATA)
+    - HER baytı diske yazar (session_log.py)                - 200 ms'de bir sensör durumu ve hız
+    - seq ile kayıp paket tespit eder                       - durum değişimlerini event log'a yazar
     - bağlantı koparsa yeniden dener
+
+Ekran (plan, bölüm 2):
+    GNSS (Lat/Lon/Alt)   IMU (Roll/Pitch/Yaw)   LiDAR (Distance/Flatness/Slope/Obstacle)
+    Landing (Zone/Score/Status)   System (LiDAR / IMU / GNSS / COMM: OK ya da ERROR, Hz, son paket)
 """
 import argparse
 import sys
@@ -20,26 +24,88 @@ from datetime import datetime
 
 import serial
 from PySide6.QtCore import QThread, QTimer, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
-                               QLineEdit, QListWidget, QMainWindow, QPushButton, QVBoxLayout,
-                               QWidget)
+                               QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QPushButton,
+                               QVBoxLayout, QWidget)
 
 from ground_station.session_logging.session_log import SessionLog, now_iso
 from ground_station.telemetry.decode import decode_frame
 from ground_station.telemetry.frames import FrameBuffer
 
-STALE_S = 1.0          # bir sensörden bu kadar saniye veri gelmezse hata durumu
+# Bir sensörden bu kadar saniye veri gelmezse ERROR. 10 Hz'de 500 ms = arka arkaya 5 paket
+# kaybı. Radyoda tek tük kayıp (1-2 paket) alarm vermez, gerçek kesinti yarım saniyede görünür.
+# Plan: 500 ms. Saha testinde yanlış alarm çıkarsa artırılacak.
+STALE_S = 0.5
 FIRST_DATA_S = 3.0     # bağlandıktan sonra bu sürede hiç veri gelmeyen sensör hatalı sayılır
+# ERROR'dan OK'a dönmek için veri bu kadar süre KESİNTİSİZ gelmeli. Yoksa 2 Hz altında her paket
+# 500 ms taze, 500 ms bayat olur: gösterge yanıp söner, event log her saniye LOST/OK ile dolar.
+RECOVER_S = 1.0
 RECONNECT_S = 2.0      # bağlantı koparsa kaç saniyede bir yeniden denensin
 MIN_RATE_HZ = 5        # şartname 4.3.7: bilimsel veri yer istasyonuna en az 5 Hz
 LOW_RATE_GRACE_S = 2.0 # hız bu kadar süre 5 Hz altında kalırsa uyar
 
-BAD_EVENT_S = 1.0      # geçersiz veri olayı en fazla saniyede bir yazılır (raw.log'da hepsi var)
+BAD_EVENT_S = 1.0      # geçersiz veri olayı en fazla saniyede bir yazılır (raw log'da hepsi var)
 LANDING_STATES = ("DESCENT", "LANDED")   # iniş skoru bu durumlarda beklenir
 
-GREEN, ORANGE, RED, GREY = "#2e7d32", "#ef6c00", "#c62828", "#757575"
-STALE_GREY = "#b0b0b0"
+NO_DATA = "NO DATA"
+GREEN, YELLOW, ORANGE, RED, GREY = "#2e7d32", "#f9a825", "#ef6c00", "#c62828", "#757575"
 VALUE_STYLE = "font-size: 22px; font-weight: bold;"
+NO_DATA_STYLE = VALUE_STYLE + f"color: {GREY};"
+# Landing Status: SAFE yeşil, RISKY sarı, UNSAFE kırmızı (sarı zeminde yazı siyah, okunsun diye)
+LANDING_COLORS = {"SAFE": (GREEN, "white"), "RISKY": (YELLOW, "black"), "UNSAFE": (RED, "white")}
+
+# Ekrandaki gruplar: (anahtar, etiket, format). Anahtarlar decode.py'nin ürettikleriyle aynı.
+# flatness, slope, obstacle, landing_zone, landing_status protokol v0.1'de yok: gelene kadar NO DATA.
+# Tipleri henüz belli olmadığı için "{}" (olduğu gibi) yazılır.
+GROUPS = {
+    "GNSS": [("latitude", "Latitude", "{:.6f}"), ("longitude", "Longitude", "{:.6f}"),
+             ("altitude", "Altitude", "{:.1f} m")],
+    "IMU": [("roll", "Roll", "{:+.1f}°"), ("pitch", "Pitch", "{:+.1f}°"),
+            ("yaw", "Yaw", "{:+.1f}°")],
+    "LIDAR": [("lidar_distance", "Distance", "{:.2f} m"), ("flatness", "Flatness", "{}"),
+              ("slope", "Slope", "{}"), ("obstacle", "Obstacle", "{}")],
+    "LANDING": [("landing_zone", "Zone", "{}"), ("landing_score", "Score", "{:.0f} / 100"),
+                ("landing_status", "Status", "{}")],
+    "SYSTEM": [("state", "Uçuş durumu", "{}"), ("batt_v", "Batarya", "{:.2f} V")],
+}
+TITLES = {"GNSS": "GNSS", "IMU": "IMU", "LIDAR": "LiDAR", "LANDING": "LANDING", "SYSTEM": "SYSTEM"}
+
+
+def fmt(template, value):
+    """Değeri biçimlendirir. Tip beklenenden farklı gelirse çökmez, olduğu gibi yazar."""
+    try:
+        return template.format(value)
+    except (ValueError, TypeError):
+        return str(value)
+
+
+def set_label(label, text, style):
+    """Sadece değiştiyse günceller (stil hesaplamak pahalı, 200 ms'de bir çağrılıyor)."""
+    if label.text() != text:
+        label.setText(text)
+    if label.styleSheet() != style:
+        label.setStyleSheet(style)
+
+
+def paint(label, color, text, fg="white"):
+    """Renkli kutu: OK yeşil, ERROR kırmızı, karar yok gri."""
+    set_label(label, text, f"color: {fg}; background: {color}; padding: 4px; "
+                           f"font-size: 16px; font-weight: bold;")
+
+
+def ago(seconds):
+    if seconds < 60:
+        return f"{seconds:.0f} sn önce"
+    return f"{seconds // 60:.0f} dk {seconds % 60:.0f} sn önce"
+
+
+def landing_style(status):
+    """Landing Status değerinin rengi. Bilinmeyen değer düz yazılır."""
+    if status not in LANDING_COLORS:
+        return ""
+    color, fg = LANDING_COLORS[status]
+    return f"color: {fg}; background: {color}; padding: 2px 8px;"
 
 
 # ---------------------------------------------------------------- okuma thread'i
@@ -47,9 +113,9 @@ class SerialReader(QThread):
     """Seri porttan okur ve HER paketi diske yazar. Arayüzü dondurmamak için ayrı thread'de
     çalışır. Kayıt da burada yapıldığı için arayüz yavaşlasa bile veri kaydı aksamaz.
     Arayüzle sadece sinyallerle konuşur (thread'den widget'a doğrudan dokunulmaz)."""
-    packet = Signal(dict)          # geçerli TELEMETRY paketi geldi
-    event = Signal(str, str)       # (seviye, mesaj) -> olay listesine/log'a
-    link = Signal(bool)            # bağlantı açıldı / kapandı
+    packet = Signal(dict)              # geçerli TELEMETRY paketi geldi
+    event = Signal(str, str, str, str) # (level, source, event, detail) -> olay listesi ve log
+    link = Signal(bool)                # bağlantı açıldı / kapandı
 
     def __init__(self, port, baud, session):
         super().__init__()
@@ -75,14 +141,15 @@ class SerialReader(QThread):
                 ser = serial.serial_for_url(self.port, baudrate=self.baud, timeout=0.2)
             except Exception as e:                    # thread ASLA sessizce ölmesin (aşağıda da)
                 if not open_error_shown:              # her 2 sn'de aynı hatayı basma
-                    self.event.emit("ERROR", f"Port açılamadı, yeniden deneniyor: {e}")
+                    self.event.emit("ERROR", "COMM", "PORT_OPEN_FAILED",
+                                    f"{self.port} açılamadı, yeniden deneniyor: {e}")
                     open_error_shown = True
                 self._wait(RECONNECT_S)
                 continue
             open_error_shown = False
 
             self.link.emit(True)
-            self.event.emit("INFO", f"Bağlandı: {self.port}")
+            self.event.emit("INFO", "COMM", "CONNECTED", self.port)
             buffer = FrameBuffer()                     # her bağlantıda boş: eski yarım paket taşınmaz
             try:
                 while self._running:
@@ -93,7 +160,7 @@ class SerialReader(QThread):
             except Exception as e:
                 # Kablo çekilince sürücüye göre SerialException dışında hatalar da gelebilir
                 # (OSError, PermissionError...). Hangisi olursa olsun yeniden bağlanmayı dene.
-                self.event.emit("ERROR", f"Bağlantı koptu: {type(e).__name__}: {e}")
+                self.event.emit("ERROR", "COMM", "DISCONNECTED", f"{type(e).__name__}: {e}")
             finally:
                 try:
                     ser.close()
@@ -128,15 +195,16 @@ class SerialReader(QThread):
                 self.packet.emit(data)
 
     def _bad(self, reason, raw):
-        """Geçersiz veri. Yanlış baud gibi durumda olay listesi dolmasın diye sınırlanır."""
+        """Geçersiz veri: atılır (ham kayıtta durur). Yanlış baud gibi durumda olay listesi
+        dolmasın diye olay en fazla saniyede bir yazılır."""
         self.invalid += 1
         now = time.monotonic()
         if self._last_bad_event is not None and now - self._last_bad_event < BAD_EVENT_S:
             self._suppressed += 1
             return
         more = f", öncesinde {self._suppressed} tane daha" if self._suppressed else ""
-        self.event.emit("ERROR", f"Geçersiz paket ({reason}, {len(raw)} bayt{more}): "
-                                 f"{raw[:16].hex(' ')}")
+        self.event.emit("ERROR", "PARSER", "INVALID_PACKET",
+                        f"{reason}, {len(raw)} bayt{more}: {raw[:16].hex(' ')}")
         self._last_bad_event, self._suppressed = now, 0
 
     def _record(self, timestamp, raw, ok, row):
@@ -148,47 +216,52 @@ class SerialReader(QThread):
             self.session.flush()
         except OSError as e:
             if not self._disk_error:                  # bir kez uyar, göstermeye devam et
-                self.event.emit("ERROR", f"DİSKE YAZILAMIYOR: {e}")
+                self.event.emit("ERROR", "APP", "DISK_ERROR", f"DİSKE YAZILAMIYOR: {e}")
                 self._disk_error = True
 
     def _check_seq(self, seq, payload_ms):
         """Sıra numarasından kayıp paket tespiti (u16: 65535'ten sonra 0)."""
         if self._last_seq is not None:
             if payload_ms < self._last_ms:
-                self.event.emit("WARNING", f"Görev yükü saati geri gitti ({self._last_ms} -> "
-                                           f"{payload_ms} ms): yeniden başlamış olabilir")
+                self.event.emit("WARNING", "PAYLOAD", "PAYLOAD_RESTART",
+                                f"görev yükü saati geri gitti ({self._last_ms} -> {payload_ms} ms)")
             else:
                 gap = (seq - self._last_seq - 1) & 0xFFFF
                 if 0 < gap < 0x8000:
                     self.lost += gap
-                    self.event.emit("WARNING", f"PAKET KAYBI: {gap} paket "
-                                               f"(son seq {self._last_seq}, gelen {seq})")
+                    self.event.emit("WARNING", "COMM", "PACKET_LOSS",
+                                    f"{gap} paket kayıp (son seq {self._last_seq}, gelen {seq})")
                 elif gap >= 0x8000:
-                    self.event.emit("WARNING", f"Seq sırası bozuk ({self._last_seq} -> {seq})")
+                    self.event.emit("WARNING", "COMM", "SEQ_JUMP",
+                                    f"seq sırası bozuk ({self._last_seq} -> {seq})")
         self._last_seq, self._last_ms = seq, payload_ms
 
     def _report(self, data):
-        """Olay olarak yazılacak bilgiler. Tekrar eden durumlar sadece değişince yazılır."""
+        """Görev yükünün bildirdikleri. Tekrar eden durumlar sadece DEĞİŞİNCE yazılır."""
         kind = data["type"]
         if kind == "TELEMETRY":
             if data["state"] != self._last_state:
-                self.event.emit("INFO", f"Uçuş durumu: {data['state']}")
+                self.event.emit("INFO", "PAYLOAD", "STATE_CHANGE", data["state"])
                 self._last_state = data["state"]
             if data["range_errors"] != self._range_errors:
+                if data["range_errors"]:
+                    self.event.emit("WARNING", "PARSER", "OUT_OF_RANGE",
+                                    "aralık dışı, atıldı: " + ", ".join(data["range_errors"]))
+                else:
+                    self.event.emit("INFO", "PARSER", "RANGE_OK", "değerler yeniden aralıkta")
                 self._range_errors = data["range_errors"]
-                if self._range_errors:
-                    self.event.emit("WARNING", f"ARALIK DIŞI DEĞER: {', '.join(self._range_errors)}")
         elif kind == "HEARTBEAT":
             if data["errors"] != self._last_errors:
                 level = "WARNING" if data["errors"] else "INFO"
-                self.event.emit(level, f"Görev yükü hata maskesi: 0x{data['errors']:04X}")
+                self.event.emit(level, "PAYLOAD", "HEARTBEAT_ERRORS",
+                                f"hata maskesi 0x{data['errors']:04X}")
                 self._last_errors = data["errors"]
         elif kind == "EVENT":
-            self.event.emit("INFO", f"Görev yükü olayı: {data['event']} (arg {data['arg']})")
+            self.event.emit("INFO", "PAYLOAD", "FLIGHT_EVENT", f"{data['event']} (arg {data['arg']})")
         elif kind == "ACK":
-            self.event.emit("INFO", f"ACK: {data['cmd']} {data['ack']}")
+            self.event.emit("INFO", "PAYLOAD", "ACK", f"{data['cmd']} {data['ack']}")
         elif kind != "CMD":
-            self.event.emit("WARNING", f"Bilinmeyen paket tipi {kind}")
+            self.event.emit("WARNING", "PARSER", "UNKNOWN_TYPE", f"bilinmeyen paket tipi {kind}")
 
     def _wait(self, seconds):
         end = time.monotonic() + seconds
@@ -196,86 +269,65 @@ class SerialReader(QThread):
             time.sleep(0.05)
 
 
-# ---------------------------------------------------------------- sensör paneli
-class SensorPanel(QGroupBox):
-    """Bir sensörün değerlerini ve durumunu (OK / hata) gösteren kutu."""
+# ---------------------------------------------------------------- sensör durumu
+class Sensor:
+    """Bir sensörün OK/ERROR durumu. Sensörün alanlarına en son ne zaman veri geldiğine bakılır:
+    STALE_S'den eskiyse ERROR. Olay sadece durum DEĞİŞİNCE yazılır (OK->ERROR, ERROR->OK)."""
 
-    def __init__(self, title, fields, error_text, optional=()):
-        """fields: [(anahtar, etiket, format), ...]   error_text: veri yoksa yazılacak uyarı
-        optional: pakette olmasa da panelin güncellenebildiği alanlar ("—" gösterilir)"""
-        super().__init__(title)
-        self.error_text = error_text
-        self.optional = optional
-        self.not_expected = ""         # doluysa: veri bu aşamada beklenmiyor, hata sayılmaz
-        self.last_update = None        # en son ne zaman veri geldi (monotonic)
-        self.ok = None                 # son kontrol sonucu (olay üretmek için)
-        self.labels = {}
-
-        grid = QGridLayout(self)
-        for row, (key, label, fmt) in enumerate(fields):
-            grid.addWidget(QLabel(label), row, 0)
-            value = QLabel("—")
-            value.setStyleSheet(VALUE_STYLE)
-            grid.addWidget(value, row, 1)
-            self.labels[key] = (value, fmt)
-        self.state = QLabel("VERİ BEKLENİYOR")
-        grid.addWidget(self.state, len(fields), 0, 1, 2)
-        self._paint(GREY, "VERİ BEKLENİYOR")
-
-    def update_values(self, data):
-        """Paket bu panelin TÜM alanlarını içeriyorsa günceller (örn. GNSS için lat+lon)."""
-        if not all(key in data or key in self.optional for key in self.labels):
-            return
-        for key, (label, fmt) in self.labels.items():
-            label.setText(fmt.format(data[key]) if key in data else "—")
-            label.setStyleSheet(VALUE_STYLE)
-        self.last_update = time.monotonic()
+    def __init__(self, name, keys, error_text, lost_event, ok_event, source=None, level="ERROR"):
+        self.name = name                     # göstergedeki ad
+        self.keys = keys                     # bu alanların HEPSİ taze ise sensör OK
+        self.error_text = error_text         # ekranda: "GNSS LOST", "LIDAR ERROR"...
+        self.lost_event, self.ok_event = lost_event, ok_event
+        self.source = source or name         # event log'daki source
+        self.level = level                   # kayıp olayının seviyesi
+        self.ok = None                       # son karar: None (henüz yok), True, False
+        self.down_since = None               # kesintiden önceki son veri zamanı
+        self.fresh_since = None              # veri ne zamandan beri kesintisiz taze (RECOVER_S)
 
     def reset(self):
-        """Yeni oturum: süre ve durum sıfırlanır. Son değer gri olarak ekranda kalır
-        (son bilinen konum kaybolmasın)."""
-        self.last_update = None
-        self.ok = None
-        self.not_expected = ""
-        self._paint(GREY, "VERİ BEKLENİYOR")
+        self.ok = self.down_since = self.fresh_since = None
 
-    def check(self, now, linked_at):
-        """Veri bayat mı diye bakar, paneli boyar.
-        linked_at: bağlantının kurulduğu an (bağlı değilse None).
-        Dönüş: "LOST" (yeni koptu), "BACK" (geri geldi) ya da None (değişiklik yok)."""
-        fresh = self.last_update is not None and now - self.last_update <= STALE_S
-        if self.not_expected and not fresh:
-            self.ok = None
-            self._paint(GREY, self.not_expected)
-            return None
-        if self.last_update is None:
-            # Hiç veri gelmedi: "son veri" olmadığı için süre bağlantı anından sayılır.
-            if linked_at is None or now - linked_at <= FIRST_DATA_S:
-                return None
-            ok = False
-            self._paint(RED, f"{self.error_text}  (hiç veri yok, {now - linked_at:.0f} sn)")
-        else:
-            age = now - self.last_update
-            ok = age <= STALE_S
-            if ok:
-                self._paint(GREEN, "OK")
+
+# ---------------------------------------------------------------- grup kutusu
+class GroupPanel(QGroupBox):
+    """Bir grubun alanlarını gösteren kutu (GNSS, IMU...). Taze veri yoksa alan NO DATA yazar."""
+
+    def __init__(self, title, fields):
+        super().__init__(title)
+        self.grid = QGridLayout(self)
+        self.labels = {}                     # anahtar -> (değer etiketi, format)
+        for key, label, template in fields:
+            self.labels[key] = (self.add_row(label), template)
+        self.extra_style = {}                # anahtar -> değere göre ek stil (Landing Status rengi)
+        self.status = None                   # durum satırı (add_status ile eklenir)
+
+    def add_row(self, label):
+        """Alt alta bir satır ekler: solda ad, sağda değer. Değer etiketini döndürür."""
+        row = self.grid.rowCount() if self.grid.count() else 0   # boş grid de rowCount()=1 der
+        self.grid.addWidget(QLabel(label), row, 0)
+        value = QLabel(NO_DATA)
+        value.setStyleSheet(NO_DATA_STYLE)
+        self.grid.addWidget(value, row, 1)
+        return value
+
+    def add_wide(self, widget):
+        """İki sütunu kaplayan satır (durum satırı, gösterge şeridi)."""
+        self.grid.addWidget(widget, self.grid.rowCount(), 0, 1, 2)
+
+    def add_status(self):
+        self.status = QLabel()
+        self.add_wide(self.status)
+        paint(self.status, GREY, "BAĞLI DEĞİL")
+
+    def show_values(self, values, fresh):
+        """fresh(anahtar) True ise değeri, değilse NO DATA yazar."""
+        for key, (label, template) in self.labels.items():
+            if fresh(key):
+                style = VALUE_STYLE + self.extra_style.get(key, lambda v: "")(values[key])
+                set_label(label, fmt(template, values[key]), style)
             else:
-                self._paint(RED, f"{self.error_text}  ({age:.1f} sn)")
-
-        previous, self.ok = self.ok, ok
-        if not ok and previous is not False:
-            return "LOST"
-        if ok and previous is False:
-            return "BACK"
-        return None
-
-    def _paint(self, color, text):
-        self.state.setText(text)
-        self.state.setStyleSheet(f"color: white; background: {color}; padding: 4px; "
-                                 f"font-weight: bold;")
-        if color != GREEN:                   # güncel veri yok: son bilinen değer gri (soluk) kalır
-            for label, _ in self.labels.values():
-                label.setStyleSheet(VALUE_STYLE + f"color: {STALE_GREY};")
+                set_label(label, NO_DATA, NO_DATA_STYLE)
 
 
 # ---------------------------------------------------------------- ana pencere
@@ -283,52 +335,78 @@ class GroundStation(QMainWindow):
     def __init__(self, port, baud, log_dir="logs"):
         super().__init__()
         self.setWindowTitle("Görev Yükü Ground Station")
+        self.setStyleSheet("QGroupBox { font-size: 16px; font-weight: bold; } "
+                           "QLabel { font-size: 15px; }")
         self.baud = baud
         self.log_root = log_dir
         self.reader = None
         self.session = None             # aktif kayıt oturumu (Bağlan'da açılır, Kes'te kapanır)
+        self.session_at = None          # Bağlan'a basılan an (monotonic)
         self.linked = False
         self.linked_at = None
         self.last_packet = None
-        self.state = self.state_at = None
+        self.values = {}                # alan -> en son gelen değer
+        self.seen = {}                  # alan -> en son ne zaman geldi (monotonic)
+        # Son geçerli GNSS konumu: (lat, lon, saat, monotonic). Bilerek SİLİNMEZ, yeni oturumda
+        # da ekranda kalır: kurtarma ekibi son geçerli konuma gider (şartname EK-8, 4.2.17).
+        self.last_fix = None
         self.rx_times = deque()         # son 1 sn'deki paket zamanları (Hz hesabı için)
         self.low_rate_since = None      # hız 5 Hz altına ne zaman düştü
         self.low_rate_warned = False
+
+        # System göstergeleri. COMM: her TELEMETRY paketinde "seq" var, yani paket gelme zamanı.
+        self.sensors = {
+            "COMM": Sensor("COMM", ("seq",), "COMM ERROR", "COMM_LOST", "COMM_OK"),
+            "LIDAR": Sensor("LIDAR", ("lidar_distance",), "LIDAR ERROR", "LIDAR_LOST", "LIDAR_OK"),
+            "IMU": Sensor("IMU", ("roll", "pitch", "yaw"), "IMU ERROR", "IMU_ERROR", "IMU_OK"),
+            "GNSS": Sensor("GNSS", ("latitude", "longitude"), "GNSS LOST", "GNSS_LOST", "GNSS_OK"),
+        }
+        # İniş skoru sensör değil, görev yükünün hesabı: System'de göstergesi yok, kendi kutusunda.
+        self.landing = Sensor("LANDING", ("landing_score",), "LANDING VERİSİ YOK",
+                              "LANDING_LOST", "LANDING_OK", source="PAYLOAD", level="WARNING")
 
         # --- üst bar: port + bağlan + bağlantı durumu
         self.port_edit = QLineEdit(port)
         self.connect_btn = QPushButton("Bağlan")
         self.connect_btn.clicked.connect(self.toggle_connection)
         self.link_label = QLabel()
-        self.link_label.setMinimumWidth(260)
+        self.link_label.setMinimumWidth(300)
         top = QHBoxLayout()
         top.addWidget(QLabel("Port:"))
         top.addWidget(self.port_edit, 1)
         top.addWidget(self.connect_btn)
         top.addWidget(self.link_label)
 
-        # --- sensör panelleri
-        self.panels = {
-            "ALTITUDE": SensorPanel("ALTITUDE", [("altitude", "İrtifa", "{:.1f} m")], "ALTITUDE YOK"),
-            "GNSS": SensorPanel("GNSS", [("latitude", "Lat", "{:.6f}"),
-                                         ("longitude", "Lon", "{:.6f}")], "GNSS LOST"),
-            "IMU": SensorPanel("IMU", [("roll", "Roll", "{:+.1f}°"),
-                                       ("pitch", "Pitch", "{:+.1f}°")], "IMU ERROR"),
-            "LIDAR": SensorPanel("LiDAR", [("lidar", "Mesafe", "{:.1f} m")], "LIDAR ERROR"),
-            "LANDING": SensorPanel("LANDING", [("landing_status", "Durum", "{}"),
-                                               ("landing_score", "Score", "{:.0f} / 100")],
-                                   "LANDING VERİSİ YOK", optional=("landing_status",)),
-            "SYSTEM": SensorPanel("GÖREV YÜKÜ", [("state", "Uçuş", "{}"),
-                                                 ("batt_v", "Batarya", "{:.2f} V")],
-                                  "TELEMETRİ YOK"),
-        }
+        # --- gruplar
+        self.panels = {name: GroupPanel(TITLES[name], fields) for name, fields in GROUPS.items()}
+        self.panels["LANDING"].extra_style["landing_status"] = landing_style
+        self.fix_label = self.panels["GNSS"].add_row("Son geçerli konum")
+        for name in ("GNSS", "IMU", "LIDAR", "LANDING"):
+            self.panels[name].add_status()
+        system = self.panels["SYSTEM"]
+        self.rate_label = system.add_row("Paket hızı")
+        self.age_label = system.add_row("Son paket")
+        strip = QHBoxLayout()
+        self.indicators = {}
+        for name in self.sensors:
+            indicator = QLabel()
+            indicator.setMinimumWidth(130)
+            strip.addWidget(indicator)
+            self.indicators[name] = indicator
+        strip_box = QWidget()
+        strip_box.setLayout(strip)
+        system.add_wide(strip_box)
+
         grid = QGridLayout()
-        for i, panel in enumerate(self.panels.values()):
-            grid.addWidget(panel, i // 3, i % 3)
+        grid.addWidget(self.panels["GNSS"], 0, 0)
+        grid.addWidget(self.panels["IMU"], 0, 1)
+        grid.addWidget(self.panels["LIDAR"], 0, 2)
+        grid.addWidget(self.panels["LANDING"], 1, 0)
+        grid.addWidget(self.panels["SYSTEM"], 1, 1, 1, 2)
 
         # --- olay listesi
         self.events = QListWidget()
-        self.events.setMaximumHeight(160)
+        self.events.setMaximumHeight(170)
 
         root = QVBoxLayout()
         root.addLayout(top)
@@ -338,7 +416,7 @@ class GroundStation(QMainWindow):
         central = QWidget()
         central.setLayout(root)
         self.setCentralWidget(central)
-        self.resize(900, 580)
+        self.resize(1200, 760)
         self.statusBar().showMessage("Kayıt yok — Bağlan'a basınca yeni oturum klasörü açılır")
 
         # --- 200 ms'de bir durum kontrolü
@@ -359,15 +437,18 @@ class GroundStation(QMainWindow):
         try:
             self.session = SessionLog(self.log_root, meta={"port": port, "baud": self.baud})
         except OSError as e:
-            self.add_event("ERROR", f"Log klasörü açılamadı: {e}")
+            self.add_event("ERROR", "APP", "LOG_DIR_ERROR", f"Log klasörü açılamadı: {e}")
             return
-        # önceki oturumun süre/durum bilgisi yeni oturuma taşınmasın
-        for panel in self.panels.values():
-            panel.reset()
-        self.last_packet = self.state = self.state_at = None
+        # önceki oturumun değerleri ve durumları yeni oturuma taşınmasın (last_fix hariç)
+        self.values.clear()
+        self.seen.clear()
+        for sensor in (*self.sensors.values(), self.landing):
+            sensor.reset()
+        self.last_packet = None
+        self.session_at = time.monotonic()
         self.rx_times.clear()
         self.low_rate_since, self.low_rate_warned = None, False
-        self.add_event("INFO", f"Kayıt başladı: {self.session.dir}")
+        self.add_event("INFO", "APP", "SESSION_START", self.session.dir)
         self.reader = SerialReader(port, self.baud, self.session)
         self.reader.packet.connect(self.on_packet)
         self.reader.event.connect(self.add_event)
@@ -382,8 +463,8 @@ class GroundStation(QMainWindow):
         QApplication.processEvents()   # thread'den kuyrukta kalan olaylar da log'a girsin
         r = self.reader
         stats = {"valid_packets": r.valid, "invalid_packets": r.invalid, "lost_packets": r.lost}
-        self.add_event("INFO", f"{reason}. Özet: {r.valid} geçerli, {r.invalid} geçersiz, "
-                               f"{r.lost} kayıp paket")
+        self.add_event("INFO", "APP", "SESSION_END", f"{reason}. Özet: {r.valid} geçerli, "
+                                                     f"{r.invalid} geçersiz, {r.lost} kayıp paket")
         log_dir = self.session.dir
         try:
             self.session.close(stats)
@@ -391,13 +472,14 @@ class GroundStation(QMainWindow):
         except OSError as e:                  # disk dolu vb.: program yine de kapanabilmeli
             message = f"KAYIT TAM KAPATILAMADI ({e}): {log_dir}"
             self.session = None               # bozuk dosyaya olay yazmayı deneme
-            self.add_event("ERROR", message)
+            self.add_event("ERROR", "APP", "LOG_CLOSE_ERROR", message)
         self.statusBar().showMessage(message)
         self.reader = self.session = None
         self.linked = False
-        self.linked_at = None
+        self.linked_at = self.session_at = None
         self.connect_btn.setText("Bağlan")
         self.port_edit.setEnabled(True)
+        self.refresh_status()
 
     def on_link(self, up):
         self.linked = up
@@ -408,37 +490,131 @@ class GroundStation(QMainWindow):
         now = time.monotonic()
         self.last_packet = now
         self.rx_times.append(now)
-        self.state, self.state_at = data["state"], now
-        for panel in self.panels.values():
-            panel.update_values(data)
-        status = data.get("landing_status")
-        if status:
-            color = {"SAFE": GREEN, "RISKY": ORANGE, "UNSAFE": RED}.get(status, GREY)
-            self.panels["LANDING"].labels["landing_status"][0].setStyleSheet(VALUE_STYLE + f"color: {color};")
-        self.refresh_status()           # paneli 200 ms beklemeden hemen yeşile çevir
+        for key, value in data.items():
+            self.values[key] = value
+            self.seen[key] = now
+        if "latitude" in data and "longitude" in data:
+            self.last_fix = (data["latitude"], data["longitude"], datetime.now(), now)
+        self.refresh_status()           # ekranı 200 ms beklemeden hemen güncelle
+
+    def fresh(self, key, now):
+        """Bu alana son STALE_S içinde veri geldi mi? (Bağlı değilken hiçbir alan taze değil.)"""
+        t = self.seen.get(key)
+        return self.reader is not None and t is not None and now - t <= STALE_S
 
     def refresh_status(self):
         now = time.monotonic()
         while self.rx_times and now - self.rx_times[0] > 1.0:
             self.rx_times.popleft()
-
-        # iniş skoru inişten önce üretilmez: yokluğu hata değil (paket akışı sürüyorsa)
-        waiting = (self.state is not None and now - self.state_at <= STALE_S
-                   and self.state not in LANDING_STATES)
-        self.panels["LANDING"].not_expected = "İNİŞTE HESAPLANACAK" if waiting else ""
-
-        # sensör panelleri: durum değişince olay üret
-        for name, panel in self.panels.items():
-            change = panel.check(now, self.linked_at)
-            if change == "LOST":
-                never = panel.last_update is None
-                self.add_event("WARNING", panel.error_text + (" (bağlandıktan beri hiç veri yok)"
-                                                              if never else ""))
-            elif change == "BACK":
-                self.add_event("INFO", f"{name} verisi geri geldi")
-
-        # bağlantı göstergesi
         rate = len(self.rx_times)
+
+        self._show_values(now, rate)
+        self._show_sensors(now)
+        self._show_link(now, rate)
+        self._check_rate(now, rate)
+
+        if self.reader is not None:            # durum çubuğu: kayıt bilgisi
+            r = self.reader
+            self.statusBar().showMessage(
+                f"● KAYIT: {self.session.dir}   |   {r.valid} geçerli  •  "
+                f"{r.invalid} geçersiz  •  {r.lost} kayıp paket")
+
+    def _show_values(self, now, rate):
+        for panel in self.panels.values():
+            panel.show_values(self.values, lambda key: self.fresh(key, now))
+
+        if self.last_fix is None:
+            set_label(self.fix_label, NO_DATA, NO_DATA_STYLE)
+        else:                                  # GNSS kesikken turuncu: bu konum ESKİ
+            lat, lon, clock, t = self.last_fix
+            stale = "" if self.fresh("latitude", now) else f"color: {ORANGE};"
+            set_label(self.fix_label, f"{lat:.6f}, {lon:.6f}\n{clock:%H:%M:%S} ({ago(now - t)})",
+                      "font-size: 15px; font-weight: bold;" + stale)
+
+        if self.reader is None:
+            set_label(self.rate_label, NO_DATA, NO_DATA_STYLE)
+            set_label(self.age_label, NO_DATA, NO_DATA_STYLE)
+            return
+        set_label(self.rate_label, f"{rate} Hz",
+                  VALUE_STYLE + (f"color: {RED};" if rate < MIN_RATE_HZ else ""))
+        if self.last_packet is None:
+            set_label(self.age_label, NO_DATA, NO_DATA_STYLE)
+        else:
+            age = now - self.last_packet
+            text = f"{age * 1000:.0f} ms önce" if age < 10 else ago(age)
+            set_label(self.age_label, text, VALUE_STYLE + (f"color: {RED};" if age > STALE_S else ""))
+
+    def _evaluate(self, sensor, now):
+        """Dönüş: (ok, ekran metni). ok=None: henüz karar yok (gri)."""
+        times = [self.seen.get(key) for key in sensor.keys]
+        if None in times:
+            # Hiç veri gelmedi: "son veri" olmadığı için süre bağlantı anından (bağlantı yoksa
+            # Bağlan'a basılan andan) sayılır.
+            start = self.linked_at if self.linked_at is not None else self.session_at
+            if now - start <= FIRST_DATA_S:
+                return None, "VERİ BEKLENİYOR"
+            return False, f"{sensor.error_text}  (hiç veri yok)"
+        age = now - min(times)
+        if age <= STALE_S:
+            return True, "OK"
+        return False, f"{sensor.error_text}  ({age:.1f} sn)"
+
+    def _update(self, sensor, now):
+        """Sensörün durumunu hesaplar, DEĞİŞTİYSE olay yazar. Dönüş: (ok, ekran metni)."""
+        ok, text = self._evaluate(sensor, now)
+        if ok:
+            if sensor.fresh_since is None:
+                sensor.fresh_since = now
+            if sensor.ok is False and now - sensor.fresh_since < RECOVER_S:
+                return False, f"{sensor.error_text}  (veri geliyor, bekleniyor)"
+        else:
+            sensor.fresh_since = None
+        if ok is None or ok == sensor.ok:      # karar yok ya da değişiklik yok: olay yok
+            return ok, text
+        if not ok:                             # OK (ya da ilk karar) -> ERROR
+            times = [self.seen.get(key) for key in sensor.keys]
+            sensor.down_since = None if None in times else min(times)
+            if sensor.down_since is None:
+                detail = f"bağlandıktan beri hiç veri yok ({FIRST_DATA_S:.0f} sn)"
+            else:
+                detail = f"{STALE_S * 1000:.0f} ms'den uzun süredir veri yok"
+            if sensor is not self.sensors["COMM"] and self.sensors["COMM"].ok is False:
+                detail += " (iletişim de yok)"
+            self.add_event(sensor.level, sensor.source, sensor.lost_event, detail)
+        elif sensor.ok is False:               # ERROR -> OK (veri RECOVER_S'dir kesintisiz geliyor)
+            # kesinti = son eski veri ile ilk yeni veri arası (RECOVER_S beklemesi dahil değil)
+            gap = (f", {sensor.fresh_since - sensor.down_since:.1f} sn kesinti"
+                   if sensor.down_since is not None else "")
+            self.add_event("INFO", sensor.source, sensor.ok_event, f"veri geri geldi{gap}")
+        sensor.ok = ok
+        return ok, text
+
+    def _show_sensors(self, now):
+        if self.reader is None:
+            for name, indicator in self.indicators.items():
+                paint(indicator, GREY, f"{name}  —")
+            for name in ("GNSS", "IMU", "LIDAR", "LANDING"):
+                paint(self.panels[name].status, GREY, "BAĞLI DEĞİL")
+            return
+
+        for name, sensor in self.sensors.items():   # COMM ilk: diğerlerinin olayı ona bakıyor
+            ok, text = self._update(sensor, now)
+            color = GREY if ok is None else GREEN if ok else RED
+            paint(self.indicators[name], color,
+                  f"{name}  OK" if ok else sensor.error_text if ok is False else f"{name}  —")
+            if name in self.panels:
+                paint(self.panels[name].status, color, text)
+
+        # İniş skoru inişten önce üretilmez: yokluğu hata değil (paket akışı sürüyorsa)
+        landing_panel = self.panels["LANDING"]
+        if self.fresh("state", now) and self.values["state"] not in LANDING_STATES:
+            self.landing.reset()
+            paint(landing_panel.status, GREY, "İNİŞTE HESAPLANACAK")
+        else:
+            ok, text = self._update(self.landing, now)
+            paint(landing_panel.status, GREY if ok is None else GREEN if ok else RED, text)
+
+    def _show_link(self, now, rate):
         if self.reader is None:
             self._link(GREY, "BAĞLI DEĞİL")
         elif not self.linked:
@@ -449,48 +625,45 @@ class GroundStation(QMainWindow):
             self._link(ORANGE, f"BAĞLI — DÜŞÜK HIZ {rate} Hz (< {MIN_RATE_HZ})")
         else:
             self._link(GREEN, f"BAĞLI  •  {rate} Hz")
-        self._check_rate(now, rate)
-
-        # durum çubuğu: kayıt bilgisi
-        if self.reader is not None:
-            r = self.reader
-            self.statusBar().showMessage(
-                f"● KAYIT: {self.session.dir}   |   {r.valid} geçerli  •  "
-                f"{r.invalid} geçersiz  •  {r.lost} kayıp paket")
 
     def _check_rate(self, now, rate):
         """Şartname 4.3.7: veri en az 5 Hz gelmeli. 2 sn boyunca altında kalırsa olay yaz.
-        (Veri hiç gelmiyorsa bunu sensör panelleri zaten yazıyor.)"""
+        (Veri hiç gelmiyorsa bunu COMM göstergesi zaten yazıyor.)"""
         receiving = self.linked and self.last_packet is not None and now - self.last_packet <= STALE_S
         settled = self.linked_at is not None and now - self.linked_at > LOW_RATE_GRACE_S
         if receiving and settled and rate < MIN_RATE_HZ:
             if self.low_rate_since is None:
                 self.low_rate_since = now
             if not self.low_rate_warned and now - self.low_rate_since >= LOW_RATE_GRACE_S:
-                self.add_event("WARNING", f"DÜŞÜK VERİ HIZI: {rate} Hz (şartname: en az {MIN_RATE_HZ} Hz)")
+                self.add_event("WARNING", "COMM", "COMM_LATENCY",
+                               f"veri hızı {rate} Hz (şartname: en az {MIN_RATE_HZ} Hz)")
                 self.low_rate_warned = True
         elif receiving and rate >= MIN_RATE_HZ:
             if self.low_rate_warned:
-                self.add_event("INFO", f"Veri hızı normale döndü: {rate} Hz")
+                self.add_event("INFO", "COMM", "COMM_RATE_OK", f"veri hızı normale döndü: {rate} Hz")
             self.low_rate_since, self.low_rate_warned = None, False
         elif not receiving:
-            # veri hiç gelmiyor: hız ölçülemez, sayacı sıfırla (kesintiyi paneller zaten yazıyor).
+            # veri hiç gelmiyor: hız ölçülemez, sayacı sıfırla (kesintiyi COMM zaten yazıyor).
             # Böylece kesintiden dönerken hız sıfırdan yükselirken yanlış alarm çıkmaz.
             self.low_rate_since = None
 
     def _link(self, color, text):
-        self.link_label.setText(text)
-        self.link_label.setStyleSheet(f"color: white; background: {color}; padding: 6px; "
-                                      f"font-weight: bold;")
+        set_label(self.link_label, text, f"color: white; background: {color}; padding: 6px; "
+                                         f"font-weight: bold;")
 
     # ---- olaylar
-    def add_event(self, level, msg):
-        self.events.insertItem(0, f"{datetime.now():%H:%M:%S}  [{level}]  {msg}")
+    def add_event(self, level, source, event, detail=""):
+        item = QListWidgetItem(f"{datetime.now():%H:%M:%S}  [{level}]  {source}  {event}  {detail}")
+        if level == "ERROR":
+            item.setForeground(QColor(RED))
+        elif level == "WARNING":
+            item.setForeground(QColor(ORANGE))
+        self.events.insertItem(0, item)
         if self.events.count() > 500:              # liste sonsuza kadar büyümesin (dosyada hepsi var)
             self.events.takeItem(self.events.count() - 1)
         if self.session is not None:
             try:
-                self.session.event(level, msg)
+                self.session.event(level, source, event, detail)
             except OSError:
                 pass                                # disk hatası okuma thread'inde zaten raporlanıyor
 
@@ -507,7 +680,7 @@ def main():
     args = ap.parse_args()
     app = QApplication(sys.argv)
     win = GroundStation(args.port, args.baud)
-    win.show()
+    win.showMaximized()                # hakem ekranında/laptopta kenardan taşmasın, tüm alan görünsün
     sys.exit(app.exec())
 
 
