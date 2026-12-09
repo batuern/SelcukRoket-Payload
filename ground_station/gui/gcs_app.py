@@ -680,7 +680,7 @@ def main():
     args = ap.parse_args()
     app = QApplication(sys.argv)
     win = GroundStation(args.port, args.baud)
-    win.show()
+    win.showMaximized()                # hakem ekranında/laptopta kenardan taşmasın, tüm alan görünsün
     sys.exit(app.exec())
 
 

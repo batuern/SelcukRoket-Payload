@@ -47,6 +47,24 @@ python -m ground_station.session_logging.plot_log logs/<oturum>/telemetry_<oturu
 
 Taze verisi olmayan her alan **NO DATA** yazar (boş bırakılmaz, eski değer gösterilmez).
 
+### Hangi veri nereden geliyor
+
+Hepsi tek bir 10 Hz TELEMETRY paketinin içinde gelir (`common/protocol/README.md`). GCS sensöre doğrudan bağlanmaz.
+
+| Ekrandaki alan | Paketteki alan | Kaynağı (sorumlu) | Durumu |
+|---|---|---|---|
+| Latitude, Longitude | `LAT`, `LON` (+ `FLAGS` bit0 `GNSS_OK`) | GNSS (Elif) | Var |
+| Altitude | `ALT` | Görev yükü irtifası (Elif) | Var |
+| Roll, Pitch, Yaw | `ROLL`, `PITCH`, `YAW` | IMU (Elif) | Var |
+| Distance | `LIDAR` (`0xFFFF` = veri yok) | LiDAR (Halime) | Var |
+| Flatness, Slope, Obstacle | — | LiDAR arazi analizi (Halime) | **Protokolde yok** |
+| Score | `LZ_SCORE` (`0xFF` = hesaplanmadı) | Landing Zone algoritması (Elif) | Var |
+| Zone, Status | — | Landing Zone algoritması (Elif) | **Protokolde yok** |
+| Uçuş durumu, Batarya | `STATE`, `BATT` | Görev yükü bilgisayarı (Batu) | Var |
+| COMM, Hz, son paket, kayıp paket | Paketin gelme zamanı ve `SEQ` | GCS'nin kendi ölçümü | Var |
+
+İvme ve açısal hız (`ACC`, `GYR`) ekranda değil, CSV'ye kaydediliyor (uçuş sonrası analiz için).
+
 ## Kayıt (her "Bağlan" = yeni klasör)
 
 Dosya adlarında oturumun başlangıç zamanı var, klasör dışına kopyalansa da karışmaz.
@@ -110,5 +128,28 @@ GCS bunları beklemeden çalışır. Aşağıdaki varsayımlar kullanılıyor, p
 | `examples.md` örnek 9: bozulan bayt `t_ms` değil STATE | Etkisi yok, paket reddedilir | - |
 | `FRAME` alanı ve `CAM_OK` biti (kamera mimariden çıktı) | Okunmuyor | Protokolden çıkarılınca `decode.py`'deki `struct` sırası güncellenecek |
 | Komut gönderme (CMD) | Yok, GCS sadece dinler | Gerekirse eklenecek |
+
+## Ekipten beklenen cevaplar
+
+GCS bunlar gelmeden de çalışıyor (eksik alanlar NO DATA). Cevaplar gelince sadece `telemetry/decode.py` güncellenecek.
+Cevabı bu PR'a yorum olarak ya da `common/protocol/README.md`'ye yazabilirsiniz.
+
+**Batu (protokol):**
+1. Flatness, Slope, Obstacle, Landing Zone ve Landing Status pakete hangi tip ve ölçekte eklenecek? (ör. Flatness `u8` 0-100, Slope `i16` × 0.01°, Obstacle `u8` 0/1, Zone `u8` numara, Status FLAGS bit 2-3)
+2. Kamera çıktığına göre `FRAME` alanı ve `CAM_OK` biti kaldırılacak mı? Kalkarsa paket boyu değişir, GCS'ye haber verilmeli.
+3. IMU için geçerlilik bayrağı (ör. FLAGS bit `IMU_OK`) eklenebilir mi? Şu an IMU arızası ancak bütün telemetri kesilirse görünüyor.
+4. LiDAR'da "menzil dışı" ile "arıza" ayrı değer olabilir mi? İkisi de `0xFFFF`.
+5. HEARTBEAT `ERRORS` bitlerinin anlamı ne? Şu an hex olarak gösteriliyor.
+6. Gerçek hatta baud ve radyo hava hızı ne olacak? 10 Hz × 52 bayt sığıyor mu?
+7. Kök `README.md` ve `.github/workflows/ci.yml`'de hâlâ kamera örnekleri var (`vision/camera`, "OpenCV kamera yakalama"). Dosyalar senin, güncellemek ister misin?
+
+**Elif (IMU/GNSS, Landing Zone):**
+1. SAFE / RISKY / UNSAFE eşikleri ne? Durumu görev yükü mü hesaplayıp gönderecek (öneri), GCS mi skordan türetecek?
+2. Landing Zone neyi ifade edecek: bölge numarası mı, merkeze göre konum mu?
+3. YAW aralığı ±180° mi, 0–360° mi? (0–360 şu anki `i16` alana sığmıyor.)
+
+**Halime (LiDAR):**
+1. Flatness, Slope ve Obstacle hangi birimde ve aralıkta çıkacak? Obstacle evet/hayır mı, mesafe mi?
+2. LiDAR'ın en yüksek ölçüm mesafesi ne? Bunun üstünde "menzil dışı" gösterilecek.
 
 **Test durumu:** Otomatik testler (`tests/`) ve simülatör (TCP, `--hatali`). Gerçek STM32, COM port, radyo hattı ve 3 saatlik kesintisiz çalışma henüz denenmedi.
