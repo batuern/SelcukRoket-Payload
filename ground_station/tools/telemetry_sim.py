@@ -2,7 +2,8 @@
 
     python -m ground_station.tools.telemetry_sim --hatali            # TCP: socket://127.0.0.1:50007
     python -m ground_station.tools.telemetry_sim --hatali --loop     # bitince baştan başlar
-    python -m ground_station.tools.telemetry_sim --hz 3              # düşük hız testi (< 5 Hz)
+    python -m ground_station.tools.telemetry_sim --hz 3              # düşük hız: COMM_LATENCY
+    python -m ground_station.tools.telemetry_sim --hz 1              # 2 Hz altı: COMM_LOST
     python -m ground_station.tools.telemetry_sim --port COM5         # seri porttan gönder
 
 Uçuş (10 Hz'de): 0-2 sn IDLE, 2-4 ARMED, 4-9 ASCENT, 9-10 APOGEE, sonra DESCENT, LANDED.

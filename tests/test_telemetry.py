@@ -32,11 +32,11 @@ def test_protocol_examples():
     blocks = re.findall(r"### (\d+)\..*?```\n([0-9A-F ]+)\n```", text, re.S)
     packets = {int(n): bytes.fromhex(h) for n, h in blocks}
     d = decode_frame(packets[3])
-    assert (d["state"], d["altitude"], d["lidar"], d["landing_score"]) == ("DESCENT", 450, 4.5, 87)
+    assert (d["state"], d["altitude"], d["lidar_distance"], d["landing_score"]) == ("DESCENT", 450, 4.5, 87)
     assert d["latitude"] == pytest.approx(38.0262) and "frame" not in d   # kamera yok
     lost = decode_frame(packets[4])                 # GNSS_OK=0: eski konum kullanılmamalı
     assert "latitude" not in lost and "longitude" not in lost
-    assert "lidar" not in decode_frame(packets[1])  # 0xFFFF
+    assert "lidar_distance" not in decode_frame(packets[1])  # 0xFFFF
     assert decode_frame(packets[5])["state"] == "ARMED"
     assert decode_frame(packets[6])["event"] == "APOGEE"
     assert decode_frame(packets[8])["ack"] == "OK"
@@ -109,15 +109,17 @@ def test_finish_returns_half_packet():
 
 def test_invalid_values_are_omitted():
     d = decode_frame(telem(1, lidar_cm=proto.INVALID_U16, lz=proto.INVALID_U8, flags=0))
-    assert not {"lidar", "landing_score", "latitude", "longitude"} & d.keys()
+    assert not {"lidar_distance", "landing_score", "latitude", "longitude"} & d.keys()
     assert "landing_status" not in d and d["range_errors"] == []
+    assert (d["lidar_status"], d["gnss_status"], d["imu_status"]) == ("ERROR", "ERROR", "OK")
 
 
 def test_out_of_range_drops_only_that_sensor():
     d = decode_frame(telem(1, lat=99.0, lz=150))
     assert d["range_errors"] == ["GNSS", "LZ_SCORE"]
     assert "latitude" not in d and "landing_score" not in d
-    assert d["lidar"] == 4.5 and d["altitude"] == 450
+    assert d["lidar_distance"] == 4.5 and d["altitude"] == 450
+    assert (d["lidar_status"], d["gnss_status"]) == ("OK", "ERROR")   # aralık dışı konum = GNSS hatası
 
 
 def test_unknown_type_is_named_not_crashed():

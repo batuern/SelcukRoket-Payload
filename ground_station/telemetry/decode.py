@@ -63,7 +63,7 @@ def _telemetry(payload, data):
         else:
             data["range_errors"].append("GNSS")
     if lidar != proto.INVALID_U16:
-        data["lidar"] = lidar / 100                                      # cm -> m
+        data["lidar_distance"] = lidar / 100                             # cm -> m
     if score != proto.INVALID_U8:
         if score <= 100:
             data["landing_score"] = score
@@ -71,3 +71,11 @@ def _telemetry(payload, data):
             data["range_errors"].append("LZ_SCORE")
     # landing_status (SAFE/RISKY/UNSAFE) v0.1'de yok. Eşik UYDURULMAZ: yanlış "SAFE"
     # göstermektense boş bırakılır. Protokole eklenince burada çözülecek.
+    # flatness, slope, obstacle (Halime) ve landing_zone (Elif) da v0.1'de yok: aynı şekilde boş.
+
+    # Bu paketteki sensör durumu (telemetry CSV'deki *_status kolonları). Arayüzdeki OK/ERROR
+    # göstergesi ayrıca "son veri ne kadar eski" diye bakar (gcs_app.py).
+    data["lidar_status"] = "OK" if "lidar_distance" in data else "ERROR"
+    data["gnss_status"] = "OK" if "latitude" in data else "ERROR"
+    data["imu_status"] = "OK"       # v0.1'de IMU için geçersiz değer/bayrak yok: paket geldiyse OK
+    data["comm_status"] = "OK"      # bu satır yere ulaşmış bir paket. Kesinti event log'da (COMM_LOST)

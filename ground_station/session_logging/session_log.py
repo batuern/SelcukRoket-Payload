@@ -1,19 +1,21 @@
 """
-Oturum kaydı. Her "Bağlan" yeni bir klasör açar:
+Oturum kaydı. Her "Bağlan" yeni bir klasör açar. Dosya adlarında oturumun başlangıç zamanı var,
+böylece dosyalar klasörden dışarı kopyalansa da karışmaz:
 
-    logs/20261127_141500/
-        session.json   -> oturum bilgisi (port, baud, başlangıç/bitiş, sayaçlar)
-        raw.log        -> gelen HER bayt (hex), bozuklar dahil: zaman, OK/BAD, hex
-        telemetry.csv  -> çözülmüş TELEMETRY paketleri, her satırda timestamp
-        events.log     -> olaylar: bağlantı, hata, sensör kaybı, paket kaybı...
+    logs/2026-12-18_10-30-00/
+        telemetry_2026-12-18_10-30-00.csv  -> çözülmüş TELEMETRY paketleri, her satırda timestamp
+        events_2026-12-18_10-30-00.csv     -> olaylar: timestamp, level, source, event, detail
+        raw_2026-12-18_10-30-00.log        -> gelen HER bayt (hex), bozuklar dahil: zaman, OK/BAD, hex
+        session_2026-12-18_10-30-00.json   -> oturum bilgisi (port, baud, başlangıç/bitiş, sayaçlar)
 
 Kurallar:
 - Her paket geldiği anda diske yazılır (flush), saniyede bir de fsync yapılır.
   Bilgisayar kapansa/çökse bile o ana kadarki veri dosyada kalır.
 - Eksik alan BOŞ bırakılır; önceki değerle ya da 0 ile doldurulmaz (kesinti gizlenmesin).
-- raw.log sayesinde parser'da hata çıkarsa veri sonradan yeniden çözülebilir.
+- raw log sayesinde parser'da hata çıkarsa veri sonradan yeniden çözülebilir.
+- Event log'a sadece DURUM DEĞİŞİMLERİ yazılır (OK -> ERROR, ERROR -> OK), her paket değil.
 
-Dosyalara yazanlar: raw.log + telemetry.csv -> okuma thread'i, events.log -> arayüz thread'i.
+Dosyalara yazanlar: raw + telemetry -> okuma thread'i, events -> arayüz thread'i.
 Her dosyaya tek bir thread yazdığı için kilit gerekmez.
 """
 import csv
@@ -23,18 +25,22 @@ import time
 from datetime import datetime
 
 CSV_COLUMNS = [
-    "timestamp",     # yer istasyonu saati (ISO, ms)
-    "gcs_t_s",       # oturum başından beri saniye
-    "seq",           # görev yükü paket sıra numarası
-    "payload_ms",    # görev yükü saati (ms)
-    "state",         # uçuş durumu (IDLE ... LANDED)
+    "timestamp",                                         # yer istasyonu saati (ISO, ms)
+    # --- plandaki kolonlar (docs: "Log formatları"). Protokolde olmayan alan BOŞ kalır.
     "latitude", "longitude", "altitude",
     "roll", "pitch", "yaw",
-    "lidar",
-    "landing_score", "landing_status",   # status protokol v0.1'de yok, gelene kadar boş
+    "lidar_distance", "flatness", "slope", "obstacle",   # flatness/slope/obstacle v0.1'de yok
+    "landing_zone", "landing_score", "landing_status",   # zone/status v0.1'de yok
+    "lidar_status", "imu_status", "gnss_status", "comm_status",   # bu paketteki durum: OK / ERROR
+    # --- analiz için ek kolonlar
+    "gcs_t_s",       # oturum başından beri saniye
+    "seq",           # görev yükü paket sıra numarası (kayıp paket buradan bulunur)
+    "payload_ms",    # görev yükü saati (ms)
+    "state",         # uçuş durumu (IDLE ... LANDED)
     "acc_x", "acc_y", "acc_z", "gyr_x", "gyr_y", "gyr_z",
     "batt_v", "flags",
 ]
+EVENT_COLUMNS = ["timestamp", "level", "source", "event", "detail"]
 
 
 def now_iso():
@@ -43,7 +49,7 @@ def now_iso():
 
 def new_session_dir(root):
     """Yeni oturum klasörü açar. Aynı adda klasör varsa ASLA üzerine yazmaz, _2, _3... ekler."""
-    base = os.path.join(root, datetime.now().strftime("%Y%m%d_%H%M%S"))
+    base = os.path.join(root, datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
     path, n = base, 1
     while True:
         try:
@@ -59,22 +65,32 @@ def new_session_dir(root):
 class SessionLog:
     def __init__(self, root="logs", meta=None):
         self.dir = new_session_dir(root)
+        self.name = os.path.basename(self.dir)            # ör. 2026-12-18_10-30-00 (ya da ..._2)
         self.t0 = time.monotonic()
         self._last_sync = self.t0
         self.meta = {"start": now_iso(), **(meta or {})}
 
-        self._csv_file = open(self._path("telemetry.csv"), "w", newline="", encoding="utf-8")
+        self.telemetry_path = self._path("telemetry", "csv")
+        self.events_path = self._path("events", "csv")
+        self.raw_path = self._path("raw", "log")
+        self.meta_path = self._path("session", "json")
+
+        # newline="": csv modülü satır sonunu kendisi yazar (yoksa Windows'ta araya boş satır girer)
+        self._csv_file = open(self.telemetry_path, "w", newline="", encoding="utf-8")
         self._csv = csv.DictWriter(self._csv_file, fieldnames=CSV_COLUMNS, extrasaction="ignore")
         self._csv.writeheader()
-        self._raw = open(self._path("raw.log"), "w", encoding="utf-8")
-        self._events = open(self._path("events.log"), "w", encoding="utf-8")
+        self._raw = open(self.raw_path, "w", encoding="utf-8")
+        self._events_file = open(self.events_path, "w", newline="", encoding="utf-8")
+        self._events = csv.writer(self._events_file)      # detail içinde virgül olsa da tırnaklar
+        self._events.writerow(EVENT_COLUMNS)
+        self._events_file.flush()
         self._write_meta()
 
-    def _path(self, name):
-        return os.path.join(self.dir, name)
+    def _path(self, kind, ext):
+        return os.path.join(self.dir, f"{kind}_{self.name}.{ext}")
 
     def _write_meta(self):
-        with open(self._path("session.json"), "w", encoding="utf-8") as f:
+        with open(self.meta_path, "w", encoding="utf-8") as f:
             json.dump(self.meta, f, ensure_ascii=False, indent=2)
 
     # ---- okuma thread'i çağırır
@@ -96,15 +112,18 @@ class SessionLog:
             self._last_sync = now
 
     # ---- arayüz thread'i çağırır
-    def event(self, level, msg):
-        self._events.write(f"{now_iso()} [{level}] {msg}\n")
-        self._events.flush()
+    def event(self, level, source, event, detail=""):
+        """level: INFO / WARNING / ERROR
+        source: LIDAR / IMU / GNSS / COMM / PARSER / APP / PAYLOAD
+        event: kısa kod (LIDAR_LOST, COMM_OK, INVALID_PACKET...)  detail: serbest açıklama"""
+        self._events.writerow([now_iso(), level, source, event, detail])
+        self._events_file.flush()
 
     def close(self, stats=None):
         """Bir dosya hata verse bile diğerlerini kapatır, ilk hatayı en sonda fırlatır."""
         self.meta.update({"end": now_iso(), **(stats or {})})
         error = None
-        for f in (self._csv_file, self._raw, self._events):
+        for f in (self._csv_file, self._raw, self._events_file):
             try:
                 f.flush()
                 os.fsync(f.fileno())

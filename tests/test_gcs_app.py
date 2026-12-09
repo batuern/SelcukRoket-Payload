@@ -1,4 +1,8 @@
-"""Arayüz + okuma thread'i, TCP üzerinden gerçek paketlerle. PySide6/pyserial yoksa atlanır."""
+"""Arayüz + okuma thread'i, TCP üzerinden gerçek paketlerle. PySide6/pyserial yoksa atlanır.
+
+Plandaki hata testlerinin (Gün 11-12) simülasyonla yapılabilen kısmı burada otomatik:
+LiDAR kaybı, GNSS kaybı ve geri gelmesi, haberleşme kopması, geçersiz paket, düşük hız.
+"""
 import csv
 import os
 import socket
@@ -13,9 +17,10 @@ try:
 
     from common.protocol import packet as proto
     from ground_station.gui import gcs_app
+    from ground_station.gui.gcs_app import GREEN, NO_DATA, RED, YELLOW
     app = QApplication.instance() or QApplication([])
     MISSING = ""
-except ImportError as e:          # CI'da PySide6/pyserial kurulu değil
+except ImportError as e:          # PySide6/pyserial kurulu değil
     MISSING = str(e)
 
 pytestmark = pytest.mark.skipif(bool(MISSING), reason=f"eksik: {MISSING}")
@@ -23,7 +28,7 @@ pytestmark = pytest.mark.skipif(bool(MISSING), reason=f"eksik: {MISSING}")
 
 def telem(seq, state=4, t_ms=None, **kw):
     base = dict(lat=38.0, lon=32.5, alt_m=450.0, acc_g=(0, 0, 1), gyro_dps=(0, 0, 0),
-                rpy_deg=(0, 0, 0), lidar_cm=450, frame=0, lz=87, batt_mv=7900, flags=1)
+                rpy_deg=(1.5, -2.0, 120.0), lidar_cm=450, frame=0, lz=87, batt_mv=7900, flags=1)
     payload = proto.telemetry(state, **{**base, **kw})
     return proto.encode(proto.TYPE_TELEMETRY, seq, seq * 100 if t_ms is None else t_ms, payload)
 
@@ -74,34 +79,80 @@ def send(packets, period=0.1, hold=0.0):
 
 
 def events(w):
+    """Ekrandaki olay listesi (metin)."""
     return "\n".join(w.events.item(i).text() for i in range(w.events.count()))
 
 
-def state(w, name):
-    return w.panels[name].state.text()
+def logged(path):
+    """Event log dosyası: [(level, source, event), ...]. Her satır flush edildiği için oturum
+    açıkken de okunabilir."""
+    with open(path, encoding="utf-8", newline="") as f:
+        return [(r["level"], r["source"], r["event"]) for r in csv.DictReader(f)]
 
 
-def test_normal_flow_shows_and_records(station):
+def status(w, name):
+    return w.panels[name].status.text()
+
+
+def value(w, group, key):
+    return w.panels[group].labels[key][0].text()
+
+
+def indicator(w, name):
+    return w.indicators[name].text()
+
+
+def test_normal_flow_shows_all_groups_and_records(station):
     w = station(send([telem(i) for i in range(100)]))
     wait(3)
-    assert all(state(w, n) == "OK" for n in w.panels)
-    assert "Hz" in w.link_label.text() and "DÜŞÜK" not in w.link_label.text()
-    assert w.panels["LANDING"].labels["landing_status"][0].text() == "—"   # protokolde yok
-    directory, reader = w.session.dir, w.reader
+    assert [indicator(w, n) for n in w.sensors] == [f"{n}  OK" for n in w.sensors]
+    assert all(status(w, n) == "OK" for n in ("GNSS", "IMU", "LIDAR", "LANDING"))
+    assert value(w, "IMU", "yaw") == "+120.0°" and value(w, "LIDAR", "lidar_distance") == "4.50 m"
+    assert value(w, "GNSS", "latitude") == "38.000000" and value(w, "SYSTEM", "state") == "DESCENT"
+    for group, key in [("LIDAR", "flatness"), ("LIDAR", "slope"), ("LIDAR", "obstacle"),
+                       ("LANDING", "landing_zone"), ("LANDING", "landing_status")]:
+        assert value(w, group, key) == NO_DATA                     # protokol v0.1'de yok
+    assert w.rate_label.text().endswith("Hz") and "ms önce" in w.age_label.text()
+    assert "DÜŞÜK" not in w.link_label.text()
+
+    session, reader = w.session, w.reader
     w.toggle_connection()
-    with open(os.path.join(directory, "telemetry.csv"), encoding="utf-8") as f:
+    with open(session.telemetry_path, encoding="utf-8", newline="") as f:
         rows = list(csv.DictReader(f))
     assert len(rows) == reader.valid > 20 and reader.invalid == reader.lost == 0
-    assert all(r["timestamp"] and r["landing_score"] == "87" for r in rows)
+    assert all(r["timestamp"] and r["landing_score"] == "87" and r["lidar_distance"] == "4.5"
+               and r["lidar_status"] == r["gnss_status"] == r["comm_status"] == "OK"
+               and r["flatness"] == "" for r in rows)
+    log = logged(session.events_path)
+    assert log[0] == ("INFO", "APP", "SESSION_START") and log[-1] == ("INFO", "APP", "SESSION_END")
+    assert ("INFO", "COMM", "CONNECTED") in log and ("INFO", "PAYLOAD", "STATE_CHANGE") in log
+    assert not [e for e in log if e[0] != "INFO"]                   # normal akışta hata yok
 
 
 def test_lidar_dead_from_start_and_gnss_lost(station):
     packets = [telem(i, lidar_cm=proto.INVALID_U16, flags=1 if i < 10 else 0) for i in range(100)]
     w = station(send(packets))
     wait(5)
-    assert state(w, "LIDAR").startswith("LIDAR ERROR") and state(w, "GNSS").startswith("GNSS LOST")
-    assert state(w, "IMU") == "OK"
-    assert "LIDAR ERROR (bağlandıktan beri" in events(w) and "GNSS LOST" in events(w)
+    assert indicator(w, "LIDAR") == "LIDAR ERROR" and indicator(w, "GNSS") == "GNSS LOST"
+    assert indicator(w, "IMU") == "IMU  OK" and indicator(w, "COMM") == "COMM  OK"
+    assert status(w, "LIDAR") == "LIDAR ERROR  (hiç veri yok)"
+    assert value(w, "LIDAR", "lidar_distance") == NO_DATA and value(w, "GNSS", "latitude") == NO_DATA
+    assert value(w, "GNSS", "altitude") == "450.0 m"               # irtifa gelmeye devam ediyor
+    assert w.fix_label.text().startswith("38.000000, 32.500000")   # son geçerli konum kaybolmaz
+    log = logged(w.session.events_path)
+    assert log.count(("ERROR", "LIDAR", "LIDAR_LOST")) == 1        # her pakette tekrar yazılmaz
+    assert log.count(("ERROR", "GNSS", "GNSS_LOST")) == 1
+    assert "LIDAR  LIDAR_LOST  bağlandıktan beri hiç veri yok" in events(w)
+
+
+def test_gnss_lost_and_back_logs_both_transitions(station):
+    packets = [telem(i, flags=0 if 10 <= i < 25 else 1) for i in range(70)]
+    w = station(send(packets))
+    wait(6, lambda: ("INFO", "GNSS", "GNSS_OK") in logged(w.session.events_path))
+    log = logged(w.session.events_path)
+    assert log.index(("ERROR", "GNSS", "GNSS_LOST")) < log.index(("INFO", "GNSS", "GNSS_OK"))
+    assert log.count(("ERROR", "GNSS", "GNSS_LOST")) == 1
+    assert indicator(w, "GNSS") == "GNSS  OK" and "kesinti" in events(w)
 
 
 def test_corrupt_and_lost_packets(station):
@@ -112,7 +163,9 @@ def test_corrupt_and_lost_packets(station):
     wait(3, lambda: w.reader.lost == 4)
     wait(0.3)                          # olaylar arayüz kuyruğundan geçsin
     assert (w.reader.valid, w.reader.invalid, w.reader.lost) == (7, 1, 4)
-    assert "CRC hatalı" in events(w) and "PAKET KAYBI: 3" in events(w)
+    assert "CRC hatalı" in events(w) and "3 paket kayıp" in events(w)
+    log = logged(w.session.events_path)
+    assert ("ERROR", "PARSER", "INVALID_PACKET") in log and ("WARNING", "COMM", "PACKET_LOSS") in log
 
 
 def test_seq_wrap_is_not_loss_and_reboot_is_reported(station):
@@ -121,16 +174,17 @@ def test_seq_wrap_is_not_loss_and_reboot_is_reported(station):
     w = station(send(packets, 0.05, 5))
     wait(3, lambda: w.reader.valid == 5)
     wait(0.3)
-    assert w.reader.lost == 0 and "yeniden başlamış" in events(w)
+    assert w.reader.lost == 0 and "PAYLOAD_RESTART" in events(w)
 
 
 def test_landing_score_not_expected_before_descent(station):
     w = station(send([telem(i, state=0, lz=proto.INVALID_U8) for i in range(45)]
                      + [telem(i, state=4, lz=80) for i in range(45, 100)]))
     wait(4)
-    assert state(w, "LANDING") == "İNİŞTE HESAPLANACAK" and "LANDING VERİSİ YOK" not in events(w)
-    wait(4, lambda: state(w, "LANDING") == "OK")
-    assert state(w, "LANDING") == "OK"
+    assert status(w, "LANDING") == "İNİŞTE HESAPLANACAK" and "LANDING_LOST" not in events(w)
+    assert value(w, "LANDING", "landing_score") == NO_DATA
+    wait(4, lambda: status(w, "LANDING") == "OK")
+    assert status(w, "LANDING") == "OK" and value(w, "LANDING", "landing_score") == "80 / 100"
 
 
 def test_silence_then_reconnect(station):
@@ -138,17 +192,72 @@ def test_silence_then_reconnect(station):
                 send([telem(i) for i in range(11, 99)]))
     wait(3, lambda: not w.linked and w.reader.valid > 5)
     wait(1.3)
-    assert "BAĞLANTI YOK" in w.link_label.text() and state(w, "GNSS").startswith("GNSS LOST")
+    assert "BAĞLANTI YOK" in w.link_label.text() and indicator(w, "COMM") == "COMM ERROR"
+    assert indicator(w, "GNSS") == "GNSS LOST" and value(w, "IMU", "roll") == NO_DATA
     assert "yarım paket" in events(w)
-    wait(6, lambda: state(w, "GNSS") == "OK")
-    assert state(w, "GNSS") == "OK" and w.reader.lost == 1
+    wait(6, lambda: indicator(w, "COMM") == "COMM  OK")
+    assert indicator(w, "COMM") == "COMM  OK" and w.reader.lost == 1
+    log = logged(w.session.events_path)
+    assert ("ERROR", "COMM", "DISCONNECTED") in log
+    assert log.index(("ERROR", "COMM", "COMM_LOST")) < log.index(("INFO", "COMM", "COMM_OK"))
+    assert "GNSS_LOST  500 ms'den uzun süredir veri yok (iletişim de yok)" in events(w)
 
 
 def test_no_packets_at_all(station):
     w = station(lambda conn: time.sleep(8))
     wait(4.5)
     assert "VERİ GELMİYOR" in w.link_label.text()
-    assert all("hiç veri yok" in state(w, n) for n in w.panels)
+    assert [indicator(w, n) for n in w.sensors] == [w.sensors[n].error_text for n in w.sensors]
+    assert all("hiç veri yok" in status(w, n) for n in ("GNSS", "IMU", "LIDAR", "LANDING"))
+    assert value(w, "SYSTEM", "state") == NO_DATA and w.age_label.text() == NO_DATA
+
+
+def test_low_rate_is_logged_as_comm_latency(station):
+    """Senaryo 6: gönderim yavaşlar (3 Hz < 5 Hz). Veri geliyor ama yavaş: COMM ERROR değil."""
+    w = station(send([telem(i) for i in range(30)], period=1 / 3))
+    wait(8, lambda: "COMM_LATENCY" in events(w))
+    assert ("WARNING", "COMM", "COMM_LATENCY") in logged(w.session.events_path)
+    assert "DÜŞÜK HIZ" in w.link_label.text() and RED in w.rate_label.styleSheet()
+    assert "COMM_LOST" not in events(w)
+
+
+def test_very_slow_data_does_not_flood_the_log(station):
+    """1 Hz: her paket 500 ms taze, 500 ms bayat. Gösterge yanıp sönmemeli, log dolmamalı."""
+    w = station(send([telem(i) for i in range(8)], period=1.0))
+    wait(7)
+    log = logged(w.session.events_path)
+    assert log.count(("ERROR", "COMM", "COMM_LOST")) == 1 and ("INFO", "COMM", "COMM_OK") not in log
+    assert indicator(w, "COMM") == "COMM ERROR"
+
+
+def test_fields_not_in_protocol_yet_are_shown_when_they_arrive(station):
+    """flatness/slope/obstacle/zone/status protokole eklenince decode.py bu anahtarlarla üretecek.
+    Arayüz hazır mı? (Paket TCP'den değil doğrudan verilir.)"""
+    w = station(lambda conn: time.sleep(5))
+    wait(0.5)
+    data = {"seq": 1, "state": "DESCENT", "lidar_distance": 3.5, "flatness": 0.93, "slope": 4.2,
+            "obstacle": "YOK", "landing_zone": "B2", "landing_score": 72, "landing_status": "RISKY"}
+    w.on_packet(data)
+    assert (value(w, "LIDAR", "flatness"), value(w, "LIDAR", "slope"), value(w, "LIDAR", "obstacle"),
+            value(w, "LANDING", "landing_zone")) == ("0.93", "4.2", "YOK", "B2")
+    label = w.panels["LANDING"].labels["landing_status"][0]
+    for status_text, color in [("RISKY", YELLOW), ("UNSAFE", RED), ("SAFE", GREEN)]:
+        w.on_packet({**data, "landing_status": status_text})
+        assert label.text() == status_text and color in label.styleSheet()
+    wait(0.8)
+    assert value(w, "LIDAR", "flatness") == NO_DATA and label.text() == NO_DATA   # bayatladı
+
+
+def test_last_fix_survives_disconnect_and_new_session(station):
+    w = station(send([telem(i, lat=38.123456) for i in range(10)], hold=5))
+    wait(1.5)
+    w.toggle_connection()                                  # Kes
+    assert value(w, "GNSS", "latitude") == NO_DATA
+    assert w.fix_label.text().startswith("38.123456")      # kurtarma ekibi için ekranda kalır
+    assert indicator(w, "GNSS") == "GNSS  —" and status(w, "GNSS") == "BAĞLI DEĞİL"
+    w.toggle_connection()                                  # yeni oturum (port artık dinlemiyor)
+    wait(0.3)
+    assert w.fix_label.text().startswith("38.123456")
 
 
 def test_noise_does_not_flood_events(station):
@@ -159,7 +268,7 @@ def test_noise_does_not_flood_events(station):
     w = station(noise)
     wait(3)
     assert w.reader.invalid > 10
-    assert events(w).count("Geçersiz paket") <= 4
+    assert events(w).count("INVALID_PACKET") <= 4
 
 
 @pytest.mark.parametrize("error", [OSError("x"), PermissionError("x"), TypeError("x")])
