@@ -28,7 +28,10 @@ from ground_station.session_logging.session_log import SessionLog, now_iso
 from ground_station.telemetry.decode import decode_frame
 from ground_station.telemetry.frames import FrameBuffer
 
-STALE_S = 1.0          # bir sensörden bu kadar saniye veri gelmezse hata durumu
+# Bir sensörden bu kadar saniye veri gelmezse ERROR. 10 Hz'de 500 ms = arka arkaya 5 paket
+# kaybı. Radyoda tek tük kayıp (1-2 paket) alarm vermez, gerçek kesinti yarım saniyede görünür.
+# Plan: 500 ms. Saha testinde yanlış alarm çıkarsa artırılacak.
+STALE_S = 0.5
 FIRST_DATA_S = 3.0     # bağlandıktan sonra bu sürede hiç veri gelmeyen sensör hatalı sayılır
 RECONNECT_S = 2.0      # bağlantı koparsa kaç saniyede bir yeniden denensin
 MIN_RATE_HZ = 5        # şartname 4.3.7: bilimsel veri yer istasyonuna en az 5 Hz
