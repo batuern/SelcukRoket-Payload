@@ -12,7 +12,8 @@ COMMANDS = {1: "ARM", 2: "DISARM", 3: "RESET_COUNTERS"}
 ACK_STATUS = {0: "OK", 1: "geçersiz", 2: "reddedildi"}
 TYPE_NAMES = {proto.TYPE_TELEMETRY: "TELEMETRY", proto.TYPE_HEARTBEAT: "HEARTBEAT",
               proto.TYPE_EVENT: "EVENT", proto.TYPE_CMD: "CMD", proto.TYPE_ACK: "ACK"}
-FLAG_GNSS_OK, FLAG_CAM_OK = 0x01, 0x02
+FLAG_GNSS_OK = 0x01
+# Kamera mimariden çıkarıldı: protokoldeki FRAME alanı ve CAM_OK biti (bit1) okunmaz.
 
 
 def decode_frame(raw):
@@ -45,7 +46,7 @@ def decode_frame(raw):
 
 def _telemetry(payload, data):
     (state, lat, lon, alt, ax, ay, az, gx, gy, gz, roll, pitch, yaw,
-     lidar, frame, score, batt, flags) = struct.unpack(proto.TELEMETRY_FMT, payload)
+     lidar, _frame, score, batt, flags) = struct.unpack(proto.TELEMETRY_FMT, payload)
     data.update({
         "state": STATES.get(state, f"? {state}"),
         "altitude": alt / 100,                                           # cm -> m
@@ -61,8 +62,6 @@ def _telemetry(payload, data):
             data["latitude"], data["longitude"] = lat, lon
         else:
             data["range_errors"].append("GNSS")
-    if flags & FLAG_CAM_OK:              # kamera çalışmıyorsa kare numarası anlamsız
-        data["frame"] = frame
     if lidar != proto.INVALID_U16:
         data["lidar"] = lidar / 100                                      # cm -> m
     if score != proto.INVALID_U8:

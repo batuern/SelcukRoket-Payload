@@ -27,7 +27,6 @@ CSV_COLUMNS = [
     "gcs_t_s",       # oturum başından beri saniye
     "seq",           # görev yükü paket sıra numarası
     "payload_ms",    # görev yükü saati (ms)
-    "frame",         # son kamera karesi numarası
     "state",         # uçuş durumu (IDLE ... LANDED)
     "latitude", "longitude", "altitude",
     "roll", "pitch", "yaw",

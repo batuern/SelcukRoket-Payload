@@ -33,7 +33,7 @@ def test_protocol_examples():
     packets = {int(n): bytes.fromhex(h) for n, h in blocks}
     d = decode_frame(packets[3])
     assert (d["state"], d["altitude"], d["lidar"], d["landing_score"]) == ("DESCENT", 450, 4.5, 87)
-    assert d["latitude"] == pytest.approx(38.0262) and d["frame"] == 1743
+    assert d["latitude"] == pytest.approx(38.0262) and "frame" not in d   # kamera yok
     lost = decode_frame(packets[4])                 # GNSS_OK=0: eski konum kullanılmamalı
     assert "latitude" not in lost and "longitude" not in lost
     assert "lidar" not in decode_frame(packets[1])  # 0xFFFF
@@ -109,7 +109,7 @@ def test_finish_returns_half_packet():
 
 def test_invalid_values_are_omitted():
     d = decode_frame(telem(1, lidar_cm=proto.INVALID_U16, lz=proto.INVALID_U8, flags=0))
-    assert not {"lidar", "landing_score", "latitude", "longitude", "frame"} & d.keys()
+    assert not {"lidar", "landing_score", "latitude", "longitude"} & d.keys()
     assert "landing_status" not in d and d["range_errors"] == []
 
 

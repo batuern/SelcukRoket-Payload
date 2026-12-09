@@ -2,12 +2,10 @@
 import csv
 import json
 import os
-import sys
 import threading
 
 import pytest
 
-from ground_station.session_logging import match_camera
 from ground_station.session_logging.session_log import SessionLog, new_session_dir
 
 
@@ -83,20 +81,3 @@ def test_close_on_full_disk_closes_the_other_files(tmp_path):
         log.close()
     assert real.closed and log._raw.closed and log._events.closed
 
-
-def test_camera_match(tmp_path, monkeypatch, capsys):
-    log = SessionLog(str(tmp_path / "logs"))
-    for seq, frame in [(1, 1), (2, 1), (3, 3), (4, 0)]:
-        log.row("t", {"seq": seq, "frame": frame, "landing_score": 80})
-    log.row("t", {"seq": 5})                       # kamera yokken frame boş
-    log.close()
-    images = tmp_path / "kamera"
-    images.mkdir()
-    for n in (1, 2, 3):
-        (images / f"frame_{n:05d}.png").write_bytes(b"")
-    monkeypatch.setattr(sys, "argv", ["x", log.dir, str(images)])
-    assert match_camera.main() == 0
-    with open(os.path.join(log.dir, "camera_match.csv"), encoding="utf-8") as f:
-        result = [(r["frame"], r["match"], r["seq"]) for r in csv.DictReader(f)]
-    assert result == [("1", "tam", "1"), ("2", "yaklaşık", "2"), ("3", "tam", "3")]
-    assert "geri gitti" in capsys.readouterr().out

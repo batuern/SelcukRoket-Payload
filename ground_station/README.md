@@ -20,7 +20,6 @@ python -m pytest tests                                    # testler (pip install
 Test ya da uçuş sonrası:
 
 ```bash
-python -m ground_station.session_logging.match_camera logs/<oturum> kamera   # kamera kareleri <-> telemetri
 python -m ground_station.session_logging.plot_log logs/<oturum>/telemetry.csv
 ```
 
@@ -31,7 +30,7 @@ python -m ground_station.session_logging.plot_log logs/<oturum>/telemetry.csv
 | `telemetry/frames.py` | Bayt akışından çerçeve ayırır (sync, LEN, END, CRC), bozuk veriden sonra kendini toparlar |
 | `telemetry/decode.py` | Çerçeve → sözlük. Protokol değişirse GCS'de sadece `telemetry/` değişir |
 | `session_logging/session_log.py` | Oturum kaydı |
-| `session_logging/match_camera.py`, `plot_log.py` | Uçuş sonrası kamera eşleştirme ve grafik |
+| `session_logging/plot_log.py` | Uçuş sonrası grafik |
 | `gui/gcs_app.py` | PySide6 arayüzü |
 | `tools/telemetry_sim.py` | Protokol formatında paket üreten simülatör |
 
@@ -48,7 +47,7 @@ logs/20261201_141500/
 ## Davranış
 
 - Geçersiz değer **boş** bırakılır, 0 ya da önceki değerle doldurulmaz. `GNSS_OK=0` iken paketteki eski konum kullanılmaz.
-- Bir sensörden 1 sn (bağlantıdan sonra ilk kez 3 sn) veri gelmezse panel kırmızı olur, olay yazılır, son değer gri kalır.
+- Bir sensörden 500 ms (bağlantıdan sonra ilk kez 3 sn) veri gelmezse panel kırmızı olur, olay yazılır, son değer gri kalır.
 - CRC'si doğru ama aralık dışı değerde (|Lat| > 90, |Lon| > 180, skor > 100) sadece o sensörün verisi atılır.
 - Kayıp paket `SEQ` ile bulunur. `T_MS` geri giderse "görev yükü yeniden başlamış olabilir" yazılır.
 - Telemetri 2 sn boyunca 5 Hz'in altında kalırsa uyarı verilir (şartname 4.3.7).
@@ -68,7 +67,7 @@ GCS bunları beklemeden çalışır. Aşağıdaki varsayımlar kullanılıyor, p
 | HEARTBEAT hata bitleri tanımsız | Maske hex olarak yazılır | İsimleriyle gösterilecek |
 | `examples.md` örnek 1: "GNSS fix var" yazıyor, FLAGS=0 | FLAGS esas alınır, konum boş kalır | Örnek düzeltilince ek işlem gerekmez |
 | `examples.md` örnek 9: bozulan bayt `t_ms` değil STATE | Etkisi yok, paket reddedilir | - |
-| Kamera dosya adı | `frame_00012.png` varsayılıyor | `match_camera.py`'deki `FRAME_RE` güncellenecek |
+| `FRAME` alanı ve `CAM_OK` biti (kamera mimariden çıktı) | Okunmuyor | Protokolden çıkarılınca `decode.py`'deki `struct` sırası güncellenecek |
 | Komut gönderme (CMD) | Yok, GCS sadece dinler | Gerekirse eklenecek |
 
 **Test durumu:** Otomatik testler ve simülatör (TCP). Gerçek STM32, COM port, radyo hattı ve 3 saatlik kesintisiz çalışma henüz denenmedi.

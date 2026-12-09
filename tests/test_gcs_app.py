@@ -23,7 +23,7 @@ pytestmark = pytest.mark.skipif(bool(MISSING), reason=f"eksik: {MISSING}")
 
 def telem(seq, state=4, t_ms=None, **kw):
     base = dict(lat=38.0, lon=32.5, alt_m=450.0, acc_g=(0, 0, 1), gyro_dps=(0, 0, 0),
-                rpy_deg=(0, 0, 0), lidar_cm=450, frame=1, lz=87, batt_mv=7900, flags=3)
+                rpy_deg=(0, 0, 0), lidar_cm=450, frame=0, lz=87, batt_mv=7900, flags=1)
     payload = proto.telemetry(state, **{**base, **kw})
     return proto.encode(proto.TYPE_TELEMETRY, seq, seq * 100 if t_ms is None else t_ms, payload)
 
@@ -96,7 +96,7 @@ def test_normal_flow_shows_and_records(station):
 
 
 def test_lidar_dead_from_start_and_gnss_lost(station):
-    packets = [telem(i, lidar_cm=proto.INVALID_U16, flags=3 if i < 10 else 2) for i in range(100)]
+    packets = [telem(i, lidar_cm=proto.INVALID_U16, flags=1 if i < 10 else 0) for i in range(100)]
     w = station(send(packets))
     wait(5)
     assert state(w, "LIDAR").startswith("LIDAR ERROR") and state(w, "GNSS").startswith("GNSS LOST")
