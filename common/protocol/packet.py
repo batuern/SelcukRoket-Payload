@@ -14,8 +14,8 @@ TYPE_TELEMETRY, TYPE_HEARTBEAT, TYPE_EVENT = 0x01, 0x02, 0x03
 TYPE_CMD, TYPE_ACK = 0x10, 0x11
 
 # state u8, lat i32, lon i32, alt i32, ax ay az i16, gx gy gz i16,
-# roll pitch yaw i16, lidar u16, frame u16, lz_score u8, batt u16, flags u8
-TELEMETRY_FMT = "<BiiihhhhhhhhhHHBHB"
+# roll pitch yaw i16, lidar u16, lz_score u8, batt u16, flags u8
+TELEMETRY_FMT = "<BiiihhhhhhhhhHBHB"
 INVALID_U16, INVALID_U8 = 0xFFFF, 0xFF
 
 
@@ -46,14 +46,14 @@ def decode(raw: bytes) -> dict:
     return {"type": ptype, "seq": seq, "t_ms": t_ms, "payload": payload}
 
 
-def telemetry(state, lat, lon, alt_m, acc_g, gyro_dps, rpy_deg, lidar_cm, frame, lz, batt_mv, flags=0):
+def telemetry(state, lat, lon, alt_m, acc_g, gyro_dps, rpy_deg, lidar_cm, lz, batt_mv, flags=0):
     return struct.pack(
         TELEMETRY_FMT, state,
         round(lat * 1e7), round(lon * 1e7), round(alt_m * 100),
         *(round(v * 1000) for v in acc_g),
         *(round(v * 10) for v in gyro_dps),
         *(round(v * 100) for v in rpy_deg),
-        lidar_cm, frame, lz, batt_mv, flags,
+        lidar_cm, lz, batt_mv, flags,
     )
 
 
@@ -65,17 +65,17 @@ def _row(title, pkt, note):
 def build_examples():
     ex = []
     ex.append(("1. TELEMETRY - IDLE (rampada, GNSS fix var, LiDAR gecersiz)",
-               encode(TYPE_TELEMETRY, 100, 10_000, telemetry(0, 38.0247, 32.5069, 1020.0, (0.001, -0.002, 1.0), (0, 0, 0), (0.5, -1.0, 90.0), INVALID_U16, 0, INVALID_U8, 8200)),
+               encode(TYPE_TELEMETRY, 100, 10_000, telemetry(0, 38.0247, 32.5069, 1020.0, (0.001, -0.002, 1.0), (0, 0, 0), (0.5, -1.0, 90.0), INVALID_U16, INVALID_U8, 8200, 0x01)),
                "state=IDLE lat=38.0247 lon=32.5069 alt=1020.00 m az=1.000 g yaw=90.00"))
     ex.append(("2. TELEMETRY - ASCENT",
-               encode(TYPE_TELEMETRY, 2450, 245_000, telemetry(2, 38.0251, 32.5072, 2500.0, (0.1, 0.0, 4.5), (2.5, -1.0, 0.0), (1.0, 2.0, 91.0), 5000, 735, INVALID_U8, 8100, 0x01)),
-               "state=ASCENT alt=2500.00 m az=4.500 g lidar=5000 cm frame=735 flags=GNSS_OK"))
+               encode(TYPE_TELEMETRY, 2450, 245_000, telemetry(2, 38.0251, 32.5072, 2500.0, (0.1, 0.0, 4.5), (2.5, -1.0, 0.0), (1.0, 2.0, 91.0), 5000, INVALID_U8, 8100, 0x01)),
+               "state=ASCENT alt=2500.00 m az=4.500 g lidar=5000 cm flags=GNSS_OK"))
     ex.append(("3. TELEMETRY - DESCENT, Landing Zone skoru hesapli",
-               encode(TYPE_TELEMETRY, 5810, 581_000, telemetry(4, 38.0262, 32.5090, 450.0, (0.0, 0.0, 1.0), (0, 0, 0.5), (-2.0, 1.5, 120.0), 450, 1743, 87, 7900, 0x03)),
-               "state=DESCENT alt=450.00 m lidar=450 cm lz_score=87 flags=GNSS_OK|CAM_OK"))
+               encode(TYPE_TELEMETRY, 5810, 581_000, telemetry(4, 38.0262, 32.5090, 450.0, (0.0, 0.0, 1.0), (0, 0, 0.5), (-2.0, 1.5, 120.0), 450, 87, 7900, 0x03)),
+               "state=DESCENT alt=450.00 m lidar=450 cm lz_score=87 flags=GNSS_OK"))
     ex.append(("4. TELEMETRY - LANDED, GNSS kaybi (lat/lon son bilinen deger)",
-               encode(TYPE_TELEMETRY, 6900, 690_000, telemetry(5, 38.0270, 32.5101, 1018.5, (0.0, 0.0, 1.0), (0, 0, 0), (0.0, 0.0, 120.0), 20, 2000, 90, 7700, 0x02)),
-               "state=LANDED alt=1018.50 m lidar=20 cm lz_score=90 flags=CAM_OK (GNSS_OK=0)"))
+               encode(TYPE_TELEMETRY, 6900, 690_000, telemetry(5, 38.0270, 32.5101, 1018.5, (0.0, 0.0, 1.0), (0, 0, 0), (0.0, 0.0, 120.0), 20, 90, 7700, 0x02)),
+               "state=LANDED alt=1018.50 m lidar=20 cm lz_score=90 flags=0 (GNSS_OK=0)"))
     ex.append(("5. HEARTBEAT (state=ARMED, hata maskesi=0)",
                encode(TYPE_HEARTBEAT, 12, 12_000, struct.pack("<BH", 1, 0)), "state=ARMED errors=0x0000"))
     ex.append(("6. EVENT - APOGEE (event=0x03, arg=irtifa/10 m)",
@@ -86,7 +86,7 @@ def build_examples():
                encode(TYPE_ACK, 13, 5_020, struct.pack("<BB", 0x01, 0)), "cmd=ARM status=OK(0)"))
     bad = bytearray(encode(TYPE_HEARTBEAT, 14, 14_000, struct.pack("<BH", 1, 0)))
     bad[10] ^= 0x01  # payload'da 1 bit bozuldu
-    ex.append(("9. GECERSIZ - bozuk CRC (decode reddetmeli)", bytes(bad), "HEARTBEAT paketinin bir biti (t_ms) bozuk; alici paketi atar ve crc_err sayacini artirir."))
+    ex.append(("9. GECERSIZ - bozuk CRC (decode reddetmeli)", bytes(bad), "HEARTBEAT paketinin payload'ındaki STATE baytının bir biti bozuk; alici paketi atar ve crc_err sayacini artirir."))
     return ex
 
 
@@ -102,7 +102,7 @@ def main():
             except ValueError:
                 pass
         out.append(_row(title, pkt, note))
-    assert struct.calcsize(TELEMETRY_FMT) == 39
+    assert struct.calcsize(TELEMETRY_FMT) == 37
     assert crc16_ccitt_false(b"123456789") == 0x29B1
     Path(__file__).with_name("examples.md").write_text("\n".join(out), encoding="utf-8")
     print("examples.md yazildi")

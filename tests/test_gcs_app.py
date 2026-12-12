@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(bool(MISSING), reason=f"eksik: {MISSING}")
 
 def telem(seq, state=4, t_ms=None, **kw):
     base = dict(lat=38.0, lon=32.5, alt_m=450.0, acc_g=(0, 0, 1), gyro_dps=(0, 0, 0),
-                rpy_deg=(1.5, -2.0, 120.0), lidar_cm=450, frame=0, lz=87, batt_mv=7900, flags=1)
+                rpy_deg=(1.5, -2.0, 120.0), lidar_cm=450, lz=87, batt_mv=7900, flags=1)
     payload = proto.telemetry(state, **{**base, **kw})
     return proto.encode(proto.TYPE_TELEMETRY, seq, seq * 100 if t_ms is None else t_ms, payload)
 

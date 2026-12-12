@@ -124,9 +124,8 @@ GCS bunları beklemeden çalışır. Aşağıdaki varsayımlar kullanılıyor, p
 | ACC i16 mg, en fazla ±32.77 g | Gelen değer gösterilir | Uçuş ivmesi aşarsa ölçek güncellenecek |
 | SEQ sayacı | TELEMETRY, HEARTBEAT, EVENT, ACK için ortak sayaç varsayılıyor | Farklıysa `_check_seq` değişecek |
 | HEARTBEAT hata bitleri tanımsız | Maske hex olarak yazılır | İsimleriyle gösterilecek |
-| `examples.md` örnek 1: "GNSS fix var" yazıyor, FLAGS=0 | FLAGS esas alınır, konum boş kalır | Örnek düzeltilince ek işlem gerekmez |
-| `examples.md` örnek 9: bozulan bayt `t_ms` değil STATE | Etkisi yok, paket reddedilir | - |
-| `FRAME` alanı ve `CAM_OK` biti (kamera mimariden çıktı) | Okunmuyor | Protokolden çıkarılınca `decode.py`'deki `struct` sırası güncellenecek |
+| `examples.md` örnek 1 ve 9 (v0.2'de düzeltildi) | - | - |
+| `FRAME` alanı ve `CAM_OK` biti | Protokol v0.2'de kaldırıldı, `decode.py` güncellendi | - |
 | Komut gönderme (CMD) | Yok, GCS sadece dinler | Gerekirse eklenecek |
 
 ## Ekipten beklenen cevaplar
@@ -136,12 +135,12 @@ Cevabı bu PR'a yorum olarak ya da `common/protocol/README.md`'ye yazabilirsiniz
 
 **Batu (protokol):**
 1. Flatness, Slope, Obstacle, Landing Zone ve Landing Status pakete hangi tip ve ölçekte eklenecek? (ör. Flatness `u8` 0-100, Slope `i16` × 0.01°, Obstacle `u8` 0/1, Zone `u8` numara, Status FLAGS bit 2-3)
-2. Kamera çıktığına göre `FRAME` alanı ve `CAM_OK` biti kaldırılacak mı? Kalkarsa paket boyu değişir, GCS'ye haber verilmeli.
+2. ~~Kamera çıktığına göre `FRAME` ve `CAM_OK` kalkacak mı?~~ **Cevaplandı (v0.2):** kaldırıldı, TELEMETRY toplam 50 bayt.
 3. IMU için geçerlilik bayrağı (ör. FLAGS bit `IMU_OK`) eklenebilir mi? Şu an IMU arızası ancak bütün telemetri kesilirse görünüyor.
 4. LiDAR'da "menzil dışı" ile "arıza" ayrı değer olabilir mi? İkisi de `0xFFFF`.
 5. HEARTBEAT `ERRORS` bitlerinin anlamı ne? Şu an hex olarak gösteriliyor.
-6. Gerçek hatta baud ve radyo hava hızı ne olacak? 10 Hz × 52 bayt sığıyor mu?
-7. Kök `README.md` ve `.github/workflows/ci.yml`'de hâlâ kamera örnekleri var (`vision/camera`, "OpenCV kamera yakalama"). Dosyalar senin, güncellemek ister misin?
+6. Gerçek hatta baud ve radyo hava hızı ne olacak? 10 Hz × 50 bayt sığıyor mu?
+7. ~~Kök README ve CI'daki kamera kalıntıları~~ **Temizlendi (v0.2).**
 
 **Elif (IMU/GNSS, Landing Zone):**
 1. SAFE / RISKY / UNSAFE eşikleri ne? Durumu görev yükü mü hesaplayıp gönderecek (öneri), GCS mi skordan türetecek?

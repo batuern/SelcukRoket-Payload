@@ -19,7 +19,7 @@ jobs:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
           if ! echo "$TITLE" | grep -Eq '^\[(BATU|HALIME|ELIF|SUMEYRA)\] .+'; then
-            echo "::error::PR başlığı '[ISIM] aciklama' formatında olmalı. Örnek: [HALIME] OpenCV kamera yakalama"
+            echo "::error::PR başlığı '[ISIM] aciklama' formatında olmalı. Örnek: [HALIME] LiDAR filtreleme"
             exit 1
           fi
 
