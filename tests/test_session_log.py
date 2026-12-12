@@ -2,35 +2,60 @@
 import csv
 import json
 import os
-import sys
+import re
 import threading
 
 import pytest
 
-from ground_station.session_logging import match_camera
-from ground_station.session_logging.session_log import SessionLog, new_session_dir
+from ground_station.session_logging.session_log import (CSV_COLUMNS, SessionLog,
+                                                        new_session_dir)
+
+PLAN_COLUMNS = ["timestamp", "latitude", "longitude", "altitude", "roll", "pitch", "yaw",
+                "lidar_distance", "flatness", "slope", "obstacle",
+                "landing_zone", "landing_score", "landing_status",
+                "lidar_status", "imu_status", "gnss_status", "comm_status"]
 
 
-def read(log, name):
-    with open(os.path.join(log.dir, name), encoding="utf-8") as f:
+def read(path):
+    with open(path, encoding="utf-8") as f:
         return f.read()
 
 
-def rows(log):
-    with open(os.path.join(log.dir, "telemetry.csv"), encoding="utf-8") as f:
+def rows(path):
+    with open(path, encoding="utf-8", newline="") as f:
         return list(csv.DictReader(f))
 
 
-def test_required_columns_and_missing_values_stay_empty(tmp_path):
+def test_file_names_carry_session_start_time(tmp_path):
+    log = SessionLog(str(tmp_path))
+    log.close()
+    assert re.fullmatch(r"\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d", log.name)
+    assert sorted(os.listdir(log.dir)) == sorted(
+        [f"telemetry_{log.name}.csv", f"events_{log.name}.csv",
+         f"raw_{log.name}.log", f"session_{log.name}.json"])
+
+
+def test_plan_columns_first_and_missing_values_stay_empty(tmp_path):
     log = SessionLog(str(tmp_path / "yok" / "logs"))
     log.row("2026-12-01T10:00:00.000", {"seq": 1, "altitude": 450.0, "bilinmeyen": 5})
     log.close()
-    (row,) = rows(log)
-    for column in ("timestamp", "latitude", "longitude", "altitude", "roll", "pitch",
-                   "lidar", "landing_score"):
-        assert column in row
-    assert row["timestamp"] and row["altitude"] == "450.0"
-    assert row["latitude"] == "" and row["landing_score"] == "" and row["landing_status"] == ""
+    assert CSV_COLUMNS[:len(PLAN_COLUMNS)] == PLAN_COLUMNS
+    assert "frame" not in CSV_COLUMNS                     # kamera yok
+    (row,) = rows(log.telemetry_path)
+    assert row["timestamp"] and row["altitude"] == "450.0" and "bilinmeyen" not in row
+    assert all(row[c] == "" for c in ("latitude", "flatness", "landing_score", "landing_status"))
+
+
+def test_event_log_is_csv_and_quotes_commas(tmp_path):
+    log = SessionLog(str(tmp_path))
+    log.event("ERROR", "LIDAR", "LIDAR_LOST", "500 ms veri yok")
+    log.event("ERROR", "PARSER", "INVALID_PACKET", "CRC hatalı, 52 bayt: aa 55, 01")
+    assert read(log.events_path).splitlines()[0] == "timestamp,level,source,event,detail"
+    events = rows(log.events_path)                        # close'dan ÖNCE diskte olmalı
+    assert [(e["level"], e["source"], e["event"]) for e in events] == [
+        ("ERROR", "LIDAR", "LIDAR_LOST"), ("ERROR", "PARSER", "INVALID_PACKET")]
+    assert events[1]["detail"] == "CRC hatalı, 52 bayt: aa 55, 01" and events[0]["timestamp"]
+    log.close()
 
 
 def test_data_is_on_disk_before_close(tmp_path):
@@ -40,12 +65,12 @@ def test_data_is_on_disk_before_close(tmp_path):
     log.raw("t", b"\xff", False)
     log.row("t", {"seq": 7})
     log.flush()
-    log.event("INFO", "deneme")
-    assert rows(log)[0]["seq"] == "7"
-    assert read(log, "raw.log") == "t\tOK\taa 55 01\nt\tBAD\tff\n"
-    assert "deneme" in read(log, "events.log")
+    log.event("INFO", "APP", "TEST", "deneme")
+    assert rows(log.telemetry_path)[0]["seq"] == "7"
+    assert read(log.raw_path) == "t\tOK\taa 55 01\nt\tBAD\tff\n"
+    assert "deneme" in read(log.events_path)
     log.close({"valid_packets": 1})
-    assert json.loads(read(log, "session.json"))["valid_packets"] == 1
+    assert json.loads(read(log.meta_path))["valid_packets"] == 1
 
 
 def test_existing_session_is_never_overwritten(tmp_path):
@@ -81,22 +106,5 @@ def test_close_on_full_disk_closes_the_other_files(tmp_path):
     log._csv_file = Full()
     with pytest.raises(OSError):
         log.close()
-    assert real.closed and log._raw.closed and log._events.closed
+    assert real.closed and log._raw.closed and log._events_file.closed
 
-
-def test_camera_match(tmp_path, monkeypatch, capsys):
-    log = SessionLog(str(tmp_path / "logs"))
-    for seq, frame in [(1, 1), (2, 1), (3, 3), (4, 0)]:
-        log.row("t", {"seq": seq, "frame": frame, "landing_score": 80})
-    log.row("t", {"seq": 5})                       # kamera yokken frame boş
-    log.close()
-    images = tmp_path / "kamera"
-    images.mkdir()
-    for n in (1, 2, 3):
-        (images / f"frame_{n:05d}.png").write_bytes(b"")
-    monkeypatch.setattr(sys, "argv", ["x", log.dir, str(images)])
-    assert match_camera.main() == 0
-    with open(os.path.join(log.dir, "camera_match.csv"), encoding="utf-8") as f:
-        result = [(r["frame"], r["match"], r["seq"]) for r in csv.DictReader(f)]
-    assert result == [("1", "tam", "1"), ("2", "yaklaşık", "2"), ("3", "tam", "3")]
-    assert "geri gitti" in capsys.readouterr().out
