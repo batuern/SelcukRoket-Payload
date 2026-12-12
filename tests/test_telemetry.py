@@ -14,7 +14,7 @@ EXAMPLES = Path(__file__).parents[1] / "common" / "protocol" / "examples.md"
 
 def telem(seq, **kw):
     base = dict(state=4, lat=38.0262, lon=32.509, alt_m=450.0, acc_g=(0, 0, 1),
-                gyro_dps=(0, 0, 0), rpy_deg=(-2.0, 1.5, 120.0), lidar_cm=450, frame=17,
+                gyro_dps=(0, 0, 0), rpy_deg=(-2.0, 1.5, 120.0), lidar_cm=450,
                 lz=87, batt_mv=7900, flags=3)
     return proto.encode(proto.TYPE_TELEMETRY, seq, seq * 100, proto.telemetry(**{**base, **kw}))
 
@@ -69,14 +69,14 @@ def test_every_single_bit_error_is_rejected():
 
 def test_recovers_after_every_possible_truncation():
     """Paket herhangi bir yerinde kesilse bile sonraki sağlam paketler bulunmalı."""
-    for cut in range(1, 52):
+    for cut in range(1, 50):
         out = FrameBuffer().feed(telem(1) + telem(2)[:cut] + telem(3) + telem(4) + telem(5))
         assert [decode_frame(r)["seq"] for r in good(out)] == [1, 3, 4, 5], cut
         assert len(bad(out)) == 1
 
 
 def test_sync_and_end_bytes_inside_payload():
-    raw = telem(0x55AA, lidar_cm=0x55AA, frame=0xBBBB, batt_mv=0x55AA)
+    raw = telem(0x55AA, lidar_cm=0x55AA, batt_mv=0x55AA)
     assert raw.count(proto.SYNC) >= 3
     assert good(FrameBuffer().feed(raw * 3)) == [raw] * 3
 

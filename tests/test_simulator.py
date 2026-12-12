@@ -36,7 +36,7 @@ def test_error_scenarios_are_present():
             if f["type"] == proto.TYPE_TELEMETRY:
                 v = struct.unpack(proto.TELEMETRY_FMT, f["payload"])
                 lost_lidar += v[13] == proto.INVALID_U16
-                lost_gnss += not v[17] & 1
+                lost_gnss += not v[16] & 1
     assert broken >= 5
     assert 28 <= lost_lidar <= 30 and 28 <= lost_gnss <= 30
     assert all_steps[300][1] == 30                                  # 3 sn sessizlik

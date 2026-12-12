@@ -80,7 +80,7 @@ def steps(hatali, rng=random):
         telemetry = frame_bytes(proto.TYPE_TELEMETRY, proto.telemetry(
             state, lat, lon, alt, (rng.gauss(0, .02), rng.gauss(0, .02), 1.0),
             (rng.gauss(0, 1), rng.gauss(0, 1), 0), (rng.gauss(0, 3), rng.gauss(0, 3), 120.0),
-            lidar, 0, score, round(8200 - i), 0x01 if gnss_ok else 0))   # FRAME kullanılmıyor
+            lidar, score, round(8200 - i), 0x01 if gnss_ok else 0))
         out.append(telemetry)
         if i % 10 == 0:                                       # 1 Hz
             out.append(frame_bytes(proto.TYPE_HEARTBEAT, struct.pack("<BH", state, 0)))

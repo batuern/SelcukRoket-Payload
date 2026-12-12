@@ -1,4 +1,4 @@
-# Payload ↔ Yer İstasyonu Paket Protokolü (v0.1 TASLAK)
+# Payload ↔ Yer İstasyonu Paket Protokolü (v0.2 TASLAK)
 
 > **Durum:** Taslak. Aşağıdaki değerler (baud, Hz, alan listesi) başlangıç önerisidir; ekip onayından sonra `v1.0` olarak işaretlenir. Değişiklik PR ile yapılır ve `Versiyon geçmişi`ne yazılır.
 
@@ -14,11 +14,11 @@
 | CRC | **CRC-16/CCITT-FALSE** (poly `0x1021`, init `0xFFFF`, refin/refout yok, xorout yok), test: `"123456789"` → `0x29B1` |
 | Seq | Var, `u16`, her gönderilen pakette +1, 65535'ten sonra 0'a sarar. Kayıp paket = sıra atlaması |
 | T | Var, `T_MS` `u32`, payload açılışından beri milisaniye |
-| Frame | Var, yalnızca TELEMETRY içinde: `FRAME` `u16` kamera kare sayacı |
+| Frame | **Yok** (kamera projeden çıkarıldı, v0.2'de `FRAME` alanı kaldırıldı) |
 
 Text yerine binary seçildi: bant genişliği ve ayrıştırma maliyeti düşük, CRC ile bozuk paket kesin tespit edilir. Hata ayıklama için `packet.py` decode eder; ham akışı okunur yapmak isteyenler onu kullanır.
 
-Bant genişliği: TELEMETRY 52 bayt × 10 Hz = 520 B/s. 115200 baud ≈ 11 520 B/s kapasite → yaklaşık %5 kullanım.
+Bant genişliği: TELEMETRY 50 bayt × 10 Hz = 500 B/s. 115200 baud ≈ 11 520 B/s kapasite → yaklaşık %4–5 kullanım.
 
 ## Çerçeve (frame) yapısı
 
@@ -46,7 +46,7 @@ Toplam uzunluk = `LEN + 13`. Alıcı: `AA 55` bulur → `LEN` okur → `LEN+13` 
 | `0x10` | CMD | yer → payload | komut anında |
 | `0x11` | ACK | payload → yer | CMD'ye yanıt |
 
-### 0x01 TELEMETRY (LEN = 39)
+### 0x01 TELEMETRY (LEN = 37)
 
 | Alan | Tip | Birim / ölçek | Geçersiz değer |
 |------|-----|---------------|----------------|
@@ -58,10 +58,9 @@ Toplam uzunluk = `LEN + 13`. Alıcı: `AA 55` bulur → `LEN` okur → `LEN+13` 
 | GYR_X, GYR_Y, GYR_Z | i16 ×3 | 0.1 °/s | – |
 | ROLL, PITCH, YAW | i16 ×3 | 0.01 ° | – |
 | LIDAR | u16 | cm | `0xFFFF` |
-| FRAME | u16 | kamera kare sayacı (sarar) | – |
 | LZ_SCORE | u8 | Landing Zone skoru 0–100 | `0xFF` |
 | BATT | u16 | mV | – |
-| FLAGS | u8 | bit0 GNSS_OK, bit1 CAM_OK, bit2–7 ayrılmış (0) | – |
+| FLAGS | u8 | bit0 GNSS_OK, bit1–7 ayrılmış (0; eski CAM_OK biti kaldırıldı) | – |
 
 ### 0x02 HEARTBEAT (LEN = 3)
 `STATE u8, ERRORS u16` (hata bit maskesi, 0 = sorun yok; bitler `docs/`ta tanımlanacak).
@@ -86,10 +85,11 @@ python -I common/protocol/packet.py
 ## Açık sorular (ekip onayı bekliyor)
 
 - [ ] Baud 115200 yeterli mi, radyo modülünün hızı kısıtlıyor mu?
-- [ ] Alan listesi: Elif (navigation) ve Halime (vision) eksik/fazla alan var mı kontrol etsin.
+- [ ] Alan listesi: Elif ve Halime (LiDAR/navigation) eksik/fazla alan var mı kontrol etsin.
 - [ ] TEKNOFEST şartnamesi zorunlu bir telemetri formatı veya hızı veriyor mu? Veriyorsa bu belge ona uyarlanır.
 - [ ] STM32 tarafı `float` kullanıyorsa ölçekli tamsayıya dönüşüm `embedded/` içinde yapılır.
 
 ## Versiyon geçmişi
 
+- v0.2 (2026-12-12): kamera iptal. `FRAME` (u16) alanı ve `CAM_OK` biti kaldırıldı. TELEMETRY LEN 39 → 37, toplam çerçeve 52 → 50 bayt. **Wire format değişti**: STM32 encoder ve GCS decoder v0.2'ye göre güncellenmeli. Örnek 1 (FLAGS=GNSS_OK) ve örnek 9 (bozulan bayt STATE) düzeltildi.
 - v0.1 (2026-12-01): ilk taslak.

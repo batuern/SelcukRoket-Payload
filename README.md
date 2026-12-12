@@ -7,7 +7,7 @@ TEKNOFEST yüksek irtifa roketi görev yükü yazılım ekibi ortak reposu.
 | Kişi | Sorumluluk |
 |------|------------|
 | Batu | Birim lideri, embedded ve sistem entegrasyonu |
-| Halime | Kamera ve görüntü işleme |
+| Halime | LiDAR veri işleme (Elif ile birlikte) |
 | Elif | LiDAR, IMU, GNSS ve Landing Zone Algorithm |
 | Sümeyra | Ground Station, logging ve test |
 
@@ -15,7 +15,6 @@ TEKNOFEST yüksek irtifa roketi görev yükü yazılım ekibi ortak reposu.
 
 ```
 embedded/        stm32/, communication/
-vision/          camera/, detection/, segmentation/
 navigation/      lidar/, imu/, gnss/, landing_zone/
 ground_station/  gui/, telemetry/, session_logging/
 common/          protocol/, data_types/
@@ -41,7 +40,7 @@ Branch adı: `<isim>/<özellik>`
 
 ```
 batu/stm32-payload-protocol
-halime/camera-opencv
+halime/lidar-filtering
 elif/lidar-driver
 elif/landing-zone-score
 sumeyra/gcs-telemetry
@@ -56,15 +55,15 @@ sumeyra/gcs-telemetry
 [SUMEYRA] ...
 ```
 
-Örnek: `[HALIME] OpenCV kamera yakalama modülü`
+Örnek: `[HALIME] LiDAR ölçüm filtreleme modülü`
 
 ### Günlük akış
 
 ```bash
 git switch main && git pull
-git switch -c halime/camera-opencv
+git switch -c halime/lidar-filtering
 # küçük commitler
-git push -u origin halime/camera-opencv
+git push -u origin halime/lidar-filtering
 # GitHub'da PR aç, başlık [HALIME] ... ile başlasın
 ```
 
