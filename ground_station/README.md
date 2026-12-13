@@ -86,28 +86,42 @@ state, acc_*, gyr_*, batt_v, flags`. `*_status` o paketteki durumdur (OK / ERROR
 
 | source | event | Ne zaman |
 |---|---|---|
-| LIDAR | `LIDAR_LOST` / `LIDAR_OK` | LiDAR mesafesi 500 ms gelmedi / geri geldi |
-| IMU | `IMU_ERROR` / `IMU_OK` | Roll/Pitch/Yaw 500 ms gelmedi / geri geldi |
-| GNSS | `GNSS_LOST` / `GNSS_OK` | Geçerli konum 500 ms gelmedi / geri geldi |
-| COMM | `COMM_LOST` / `COMM_OK` | Hiç TELEMETRY paketi 500 ms gelmedi / geri geldi |
-| COMM | `COMM_LATENCY` / `COMM_RATE_OK` | Hız 2 sn boyunca < 5 Hz / normale döndü |
+| LIDAR | `LIDAR_LOST` / `LIDAR_OK` | LiDAR mesafesi zaman aşımı* boyunca gelmedi / geri geldi |
+| LIDAR | `LIDAR_OUT_OF_RANGE` / `LIDAR_IN_RANGE` | Zemin menzil dışı (`0xFFFE`, arıza değil, sarı) / yeniden ölçülüyor |
+| IMU | `IMU_ERROR` / `IMU_OK` | Roll/Pitch/Yaw zaman aşımı* boyunca gelmedi (ya da `IMU_OK=0`) / geri geldi |
+| GNSS | `GNSS_LOST` / `GNSS_OK` | Geçerli konum zaman aşımı* boyunca gelmedi / geri geldi |
+| COMM | `COMM_LOST` / `COMM_OK` | Hiç TELEMETRY paketi zaman aşımı* boyunca gelmedi / geri geldi |
+| COMM | `COMM_LATENCY` / `COMM_RATE_OK` | Uçuşta hız 2 sn boyunca < 5 Hz / normale döndü (rampada kapalı) |
 | COMM | `CONNECTED`, `DISCONNECTED`, `PORT_OPEN_FAILED`, `PACKET_LOSS`, `SEQ_JUMP` | Port ve sıra numarası |
 | PARSER | `INVALID_PACKET` | CRC hatalı, yarım ya da bozuk paket (atılır, raw log'da durur) |
 | PARSER | `OUT_OF_RANGE` / `RANGE_OK`, `UNKNOWN_TYPE` | CRC doğru ama değer aralık dışı |
 | PAYLOAD | `STATE_CHANGE`, `FLIGHT_EVENT`, `HEARTBEAT_ERRORS`, `PAYLOAD_RESTART`, `ACK`, `LANDING_LOST` / `LANDING_OK` | Görev yükünün kendi bildirdikleri |
 | APP | `SESSION_START`, `SESSION_END`, `DISK_ERROR`, `LOG_DIR_ERROR`, `LOG_CLOSE_ERROR` | Yer istasyonu programı |
+| APP | `TIMEOUT_MODE` | Mod değişti: RAMPA ya da UÇUŞ, geçerli zaman aşımıyla |
+
+\* **Zaman aşımı uçuş moduna göre** (`gcs_app.py` → `TIMEOUTS`). Aviyonik telsiz raporuna göre görev yükü rampada
+0.5 Hz, uçuşta 5 Hz gönderiyor:
+
+| Mod | Ne zaman | Zaman aşımı | Hz ölçümü | 5 Hz uyarısı |
+|---|---|---|---|---|
+| RAMPA | Son durum IDLE ya da ARMED | 5 sn (~2 paket) | son 10 sn | kapalı (0.5 Hz normal) |
+| UÇUŞ | Diğer her durum (durum bilinmiyorsa da) | 0.6 sn (5 Hz'de 3 paket) | son 1 sn | açık (şartname 4.3.7) |
+
+Kesin değerler Batuhan ve Aviyonik ile netleşince sadece `TIMEOUTS` değişir.
 
 ## Davranış
 
 - Geçersiz değer **boş** bırakılır, 0 ya da önceki değerle doldurulmaz. `GNSS_OK=0` iken paketteki eski konum kullanılmaz.
-- Bir sensörden 500 ms (bağlantıdan sonra ilk kez 3 sn) veri gelmezse göstergesi ERROR olur, alanları NO DATA yazar, olay yazılır.
-  500 ms = 10 Hz'de arka arkaya 5 paket. Tek tük kayıp alarm vermez.
-- ERROR'dan OK'a dönmek için veri 1 sn kesintisiz gelmeli. Böylece 2 Hz altında gösterge yanıp sönmez, log dolmaz:
+- Bir sensörden zaman aşımı süresince (uçuşta 0.6 sn, rampada 5 sn; bağlantıdan sonra ilk kez 3 sn) veri gelmezse
+  göstergesi ERROR olur, alanları NO DATA yazar, olay yazılır. Tek tük kayıp alarm vermez.
+- Mod, son gelen uçuş durumuna göre seçilir. Veri kesilse de son durum geçerli kalır. **Sınırlama:** bağlantı rampada
+  koparsa ve roket o sırada kalkarsa GCS kalkışı göremez, veri dönene kadar 5 sn'lik eşikte kalır.
+- ERROR'dan OK'a dönmek için veri 1 sn kesintisiz gelmeli. Böylece uçuşta 2 Hz altında gösterge yanıp sönmez, log dolmaz:
   2 Hz altı tek bir `COMM_LOST` olarak, 2–5 Hz arası `COMM_LATENCY` olarak görünür.
 - İletişim tamamen kesilirse COMM ile birlikte diğer sensörler de ERROR olur. Olay detayına "(iletişim de yok)" eklenir.
 - CRC'si doğru ama aralık dışı değerde (|Lat| > 90, |Lon| > 180, skor > 100) sadece o sensörün verisi atılır.
 - Kayıp paket `SEQ` ile bulunur. `T_MS` geri giderse "görev yükü yeniden başlamış olabilir" yazılır.
-- Telemetri 2 sn boyunca 5 Hz'in altında kalırsa uyarı verilir (şartname 4.3.7).
+- Uçuşta telemetri 2 sn boyunca 5 Hz'in altında kalırsa uyarı verilir (şartname 4.3.7). Rampada bu uyarı kapalı.
 - İniş skoru DESCENT/LANDED'dan önce beklenmez: Landing kutusu "İNİŞTE HESAPLANACAK" yazar, hata sayılmaz.
 
 ## Bilinen eksikler ve açık noktalar
@@ -116,10 +130,11 @@ GCS bunları beklemeden çalışır. Aşağıdaki varsayımlar kullanılıyor, p
 
 | Konu | Şu anki davranış | Protokole eklenince |
 |---|---|---|
-| Flatness, Slope, Obstacle (Halime), Zone, Status SAFE/RISKY/UNSAFE (Elif) v0.1'de yok | Ekranda NO DATA, CSV'de boş. Arayüz bu anahtarlar gelince göstermeye hazır (testli) | `decode.py`'de `flatness`, `slope`, `obstacle`, `landing_zone`, `landing_status` anahtarlarıyla üretilecek. Tip/ölçek Batu'dan |
-| SAFE/RISKY/UNSAFE eşiği | GCS skordan durum **türetmez** (yanlış "SAFE" göstermemek için) | Görev yükü gönderecek. Eşikler Elif'te |
-| LiDAR "menzil dışı" ile "arıza" aynı değer (`0xFFFF`) | İkisi de LIDAR ERROR, yüksekte de görünür | Ayrı gösterilecek |
-| ALT ve IMU için geçersiz değer tanımı yok | Gelen değer doğru kabul edilir. IMU ERROR sadece paket akışı kesilince görünür | IMU_OK bayrağı (FLAGS bit) eklenince sensör ayrıca izlenecek |
+| **Paket boyutu ve hızı değişecek** | v0.3: 55 bayt, 10 Hz + 1 Hz LANDING_ZONE. Aviyonik telsiz raporu (E22-900M30S, LoRa SF7): 37 bayt, uçuşta 5 Hz, rampada 0.5 Hz. v0.3 bu telsize sığmıyor | Arayüz ve log sadece `decode.py`'nin ürettiği **anahtar isimlerini** kullanır, paket boyutuna bağlı değil. Format değişince sadece `decode.py` (Batu) ve simülatör değişir |
+| Flatness, Slope, Obstacle birimleri | v0.3'e göre gösteriliyor: `%`, `°`, YES/NO | Halime ile doğrulanacak |
+| SAFE/RISKY/UNSAFE | GCS skordan durum **türetmez**. v0.3: görev yükü FLAGS bit 2-3 ile gönderiyor | - |
+| ALT için geçersiz değer tanımı yok | Gelen değer doğru kabul edilir | - |
+| Zaman aşımı değerleri (rampa 5 sn, uçuş 0.6 sn) | Batu'nun onayı bekleniyor. Notion'daki "2 sn" kuralı da buna göre güncellenecek | Sadece `TIMEOUTS` değişir |
 | YAW i16 × 0.01°, en fazla ±327.67° | ±180 varsayılıyor. 0-360 sığmaz | Aralık README'de kesinleşince kontrol eklenecek |
 | ACC i16 mg, en fazla ±32.77 g | Gelen değer gösterilir | Uçuş ivmesi aşarsa ölçek güncellenecek |
 | SEQ sayacı | TELEMETRY, HEARTBEAT, EVENT, ACK için ortak sayaç varsayılıyor | Farklıysa `_check_seq` değişecek |
@@ -134,21 +149,22 @@ GCS bunlar gelmeden de çalışıyor (eksik alanlar NO DATA). Cevaplar gelince s
 Cevabı bu PR'a yorum olarak ya da `common/protocol/README.md`'ye yazabilirsiniz.
 
 **Batu (protokol):**
-1. Flatness, Slope, Obstacle, Landing Zone ve Landing Status pakete hangi tip ve ölçekte eklenecek? (ör. Flatness `u8` 0-100, Slope `i16` × 0.01°, Obstacle `u8` 0/1, Zone `u8` numara, Status FLAGS bit 2-3)
-2. ~~Kamera çıktığına göre `FRAME` ve `CAM_OK` kalkacak mı?~~ **Cevaplandı (v0.2):** kaldırıldı, TELEMETRY toplam 50 bayt.
-3. IMU için geçerlilik bayrağı (ör. FLAGS bit `IMU_OK`) eklenebilir mi? Şu an IMU arızası ancak bütün telemetri kesilirse görünüyor.
-4. LiDAR'da "menzil dışı" ile "arıza" ayrı değer olabilir mi? İkisi de `0xFFFF`.
+1. ~~Flatness, Slope, Obstacle, Landing Zone ve Landing Status tipleri~~ **Cevaplandı (v0.3).**
+2. ~~Kamera çıktığına göre `FRAME` ve `CAM_OK` kalkacak mı?~~ **Cevaplandı (v0.2):** kaldırıldı.
+3. ~~IMU için geçerlilik bayrağı~~ **Cevaplandı (v0.3):** FLAGS bit1 `IMU_OK`.
+4. ~~LiDAR'da "menzil dışı" ile "arıza" ayrı değer~~ **Cevaplandı (v0.3):** `0xFFFE` menzil dışı, `0xFFFF` arıza.
 5. HEARTBEAT `ERRORS` bitlerinin anlamı ne? Şu an hex olarak gösteriliyor.
-6. Gerçek hatta baud ve radyo hava hızı ne olacak? 10 Hz × 50 bayt sığıyor mu?
+6. Telsiz raporuyla uyum: 37 bayt / 5 Hz (rampada 0.5 Hz) mı olacak? Uçuş durumu (rampa/uçuş) yeni pakette kalacak mı? GCS zaman aşımını buna göre seçiyor.
 7. ~~Kök README ve CI'daki kamera kalıntıları~~ **Temizlendi (v0.2).**
+8. Zaman aşımı rampada 5 sn, uçuşta 0.6 sn uygun mu?
 
 **Elif (IMU/GNSS, Landing Zone):**
-1. SAFE / RISKY / UNSAFE eşikleri ne? Durumu görev yükü mü hesaplayıp gönderecek (öneri), GCS mi skordan türetecek?
-2. Landing Zone neyi ifade edecek: bölge numarası mı, merkeze göre konum mu?
-3. YAW aralığı ±180° mi, 0–360° mi? (0–360 şu anki `i16` alana sığmıyor.)
+1. ~~SAFE / RISKY / UNSAFE eşikleri~~ **Cevaplandı (#9, v0.3):** görev yükü hesaplayıp gönderiyor.
+2. ~~Landing Zone neyi ifade edecek~~ **Cevaplandı (v0.3):** 'A'–'I' 3×3 ızgara, 'E' görev yükünün altı.
+3. YAW aralığı ±180° mi, 0–360° mi? (0–360 şu anki `i16` alana sığmıyor.) Manyetometre yok, ekranda "Yaw (göreli)".
 
 **Halime (LiDAR):**
-1. Flatness, Slope ve Obstacle hangi birimde ve aralıkta çıkacak? Obstacle evet/hayır mı, mesafe mi?
+1. Flatness (%), Slope (°) ve Obstacle (evet/hayır) v0.3'teki birimlerle mi çıkıyor? Doğrulanacak.
 2. LiDAR'ın en yüksek ölçüm mesafesi ne? Bunun üstünde "menzil dışı" gösterilecek.
 
 **Test durumu:** Otomatik testler (`tests/`) ve simülatör (TCP, `--hatali`). Gerçek STM32, COM port, radyo hattı ve 3 saatlik kesintisiz çalışma henüz denenmedi.

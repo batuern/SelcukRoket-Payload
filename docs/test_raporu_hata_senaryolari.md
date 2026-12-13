@@ -9,7 +9,8 @@
 
 - **Ortam:** Windows 11, Python 3.13, PySide6 6.12, pyserial 3.5
 - **Uçtan uca:** Simülatör (`python -m ground_station.tools.telemetry_sim --hatali` ve `--hz 3`) ayrı süreç olarak çalıştı, GCS arayüzü TCP üzerinden bağlandı. Ekran görüntüleri bu çalıştırmalardan alındı. "Gözlenen" sütunundaki saatler bu çalıştırmanın event log'undan.
-- **Otomatik testler:** `python -m pytest tests` → **109 test geçti**. Her senaryonun testi tabloda yazıyor (`tests/test_gcs_app.py`).
+- **Otomatik testler:** `python -m pytest tests` → **112 test geçti** (A5 sonrası). Her senaryonun testi tabloda yazıyor (`tests/test_gcs_app.py`).
+- **Not (A5, 13 Ara):** 1–8. satırlardaki uçtan uca gözlemler tek eşikle (0,5 sn) alındı. A5'ten sonra eşik moda göre: uçuşta 0,6 sn, rampada 5 sn. Uçtan uca çalıştırma yeni eşikle ve yeni simülatörle (A6) tekrarlanacak. Otomatik testler yeni eşikle geçiyor.
 
 `--hatali` zaman çizelgesi (bağlantıdan itibaren): 6–9 sn LiDAR menzil dışı, 12–15 sn LiDAR yok, 16–18 sn IMU_OK=0, 20–23 sn GNSS_OK=0, 30–33 sn tam sessizlik, her 6 sn'de bozuk veri.
 
@@ -26,6 +27,9 @@
 | 6 | CRC hatalı paket | sim `--hatali` her 6 sn | Paket atılır, alt çubukta "geçersiz" sayacı artar | `ERROR, PARSER, INVALID_PACKET` (+ `WARNING, COMM, PACKET_LOSS`) | Beklendiği gibi. Bozuk paket ham log'da `BAD` olarak duruyor. · Test: `test_corrupt_and_lost_packets` | ✅ Geçti |
 | 7 | Düşük hız | sim `--hz 3` | `BAĞLI — DÜŞÜK HIZ 3 Hz (< 5)` (turuncu), Paket hızı kırmızı | `WARNING, COMM, COMM_LATENCY` | Bağlantıdan ~4 sn sonra (2 sn açılış + 2 sn eşik) uyarı geldi. [08](img/08_dusuk_hiz_3hz.png) · Test: `test_low_rate_is_logged_as_comm_latency` | ✅ Geçti |
 | 8 | Geri gelme | Hata penceresi bitince | Veri 1 sn kesintisiz gelince OK (RECOVER_S) | `INFO, <kaynak>, LIDAR_OK / IMU_OK / GNSS_OK / COMM_OK`, `INFO, PAYLOAD, LANDING_OK`, `INFO, LIDAR, LIDAR_IN_RANGE`, `INFO, COMM, COMM_RATE_OK` | Hepsi yazıldı, detayda kesinti süresi var (ör. "3.1 sn kesinti"). [06](img/06_geri_geldi_ve_lz.png) · Test: 1, 3, 4, 5 numaralı satırlardaki testler | ✅ Geçti |
+| 9 | Rampada yavaş veri (A5) | Otomatik test: ARMED, 2 sn'de bir paket (0.5 Hz) | Gösterge OK, `BAĞLI • 0.x Hz • RAMPA`, Hz kırmızı değil | `INFO, APP, TIMEOUT_MODE` ("RAMPA: zaman aşımı 5 sn"), ERROR/WARNING yok | Beklendiği gibi. · Test: `test_ramp_slow_data_is_normal_not_error` | ✅ Geçti (sadece otomatik) |
+| 10 | Rampada kesinti (A5) | Otomatik test: ARMED, 2 paket sonra sessizlik | 3,5 sn'de hâlâ OK, ~5 sn'de COMM ERROR | `ERROR, COMM, COMM_LOST` ("5 sn'den uzun süredir veri yok (RAMPA)") | Beklendiği gibi. · Test: `test_ramp_silence_is_error_after_ramp_timeout` | ✅ Geçti (sadece otomatik) |
+| 11 | Kalkışta eşik değişimi (A5) | Otomatik test: ARMED → ASCENT, 10 Hz, sonra sessizlik | Kesintiden 1,2 sn içinde COMM ERROR | `INFO, APP, TIMEOUT_MODE` ("UÇUŞ: zaman aşımı 600 ms") + `ERROR, COMM, COMM_LOST` | Beklendiği gibi. · Test: `test_ramp_to_flight_switches_to_strict_timeout` | ✅ Geçti (sadece otomatik) |
 
 Normal iniş ekranı (5 grubun hepsi dolu, LZ koordinatı): [07](img/07_inis_normal.png)
 
@@ -38,11 +42,12 @@ Normal iniş ekranı (5 grubun hepsi dolu, LZ koordinatı): [07](img/07_inis_nor
 ## Test sırasında bulunanlar
 
 1. **Düzeltildi: "Kes"e basınca sahte kayıp olayları.** Düşük hızda (3 Hz) "Kes"e basınca event log'a `SESSION_END`'den hemen önce sahte `COMM_LOST`, `LIDAR_LOST`, `IMU_ERROR` ve `GNSS_LOST` yazılıyordu. Sebep: okuma thread'i beklenirken durum kontrolü çalışmaya devam ediyordu. Düzeltme: kapanış sırasında zamanlayıcı durduruluyor. Test: `test_disconnect_at_low_rate_does_not_log_fake_losses`. Test, düzeltme olmadan kalıyor, düzeltmeyle geçiyor.
-2. **Bilinen sınırlama: arayüz takılırsa sahte COMM_LOST.** Paketin geliş zamanı arayüz thread'inde alınıyor. Ekran görüntüsü alınırken arayüz kısa süre durdu ve 3 Hz'te bir kez 0,6 sn'lik `COMM_LOST`/`COMM_OK` çifti yazıldı. Ekran görüntüsü almadan tekrarlanınca 15 sn boyunca hiç görülmedi. 10 Hz'te pay büyük (100 ms'ye karşı 500 ms), 3 Hz'te küçük (333 ms'ye karşı 500 ms). Önerilen iyileştirme: geliş zamanını okuma thread'inde damgalamak. Yapılmadı, takipte.
+2. **Bilinen sınırlama: arayüz takılırsa sahte COMM_LOST.** Paketin geliş zamanı arayüz thread'inde alınıyor. Ekran görüntüsü alınırken arayüz kısa süre durdu ve 3 Hz'te bir kez 0,6 sn'lik `COMM_LOST`/`COMM_OK` çifti yazıldı. Ekran görüntüsü almadan tekrarlanınca 15 sn boyunca hiç görülmedi. Pay paketler arası süreye bağlı: o sırada eşik 0,5 sn'ydi, 10 Hz'te büyük (100 ms'ye karşı 500 ms), 3 Hz'te küçük (333 ms'ye karşı 500 ms). Uçuşta 5 Hz ve 0,6 sn eşikle 200 ms'ye karşı 600 ms. Önerilen iyileştirme: geliş zamanını okuma thread'inde damgalamak. Yapılmadı, takipte.
+3. **Bilinen sınırlama (A5): rampada kopma + kalkış.** Mod, son gelen uçuş durumundan seçiliyor. Bağlantı rampada koparsa ve roket o sırada kalkarsa, GCS kalkışı göremez. Veri dönene kadar 5 sn'lik rampa eşiğinde kalır, yani uçuşun ilk saniyelerinde ERROR en fazla 5 sn geç görünür. Veri dönünce ilk pakette UÇUŞ'a geçer.
 
 ## Açık soru (Batuhan)
 
-- **COMM ERROR süresi:** Notion "2 s" diyor, kodda `STALE_S = 0.5`. Cevap gelene kadar 0,5 sn kalıyor. Kısa süre, kesintiyi hızlı gösterir ama 5 Hz civarında yanlış alarm payı küçülür. 2 sn ise kısa kesintileri gizleyebilir. Cevaba göre sabit ve bu tablo güncellenecek.
+- **Zaman aşımı:** Notion "2 s" diyordu, kodda 0,5 sn vardı. Aviyonik telsiz raporuna göre (rampada 0.5 Hz, uçuşta 5 Hz) eşik moda bağlandı: rampada 5 sn, uçuşta 0,6 sn (`TIMEOUTS`). Batuhan'ın onayı bekleniyor. Değer değişirse sadece `TIMEOUTS` ve bu rapor güncellenecek.
 
 ## Alparslan'ın güvenlik notu
 
