@@ -175,6 +175,27 @@ def test_lidar_out_of_range_then_broken_is_error(station):
     assert "LIDAR_IN_RANGE" not in events(w)
 
 
+def test_imu_not_ok_flag_shows_imu_error_and_recovers(station):
+    """Senaryo 4: IMU_OK=0 (flags bit1). decode roll/pitch/yaw koymaz: STALE_S sonra IMU ERROR.
+    GNSS etkilenmemeli. CSV'de IMU alanları BOŞ olmalı (önceki değerle doldurulmaz)."""
+    packets = [telem(i, flags=1 if 10 <= i < 25 else 3) for i in range(70)]
+    w = station(send(packets))
+    wait(4, lambda: indicator(w, "IMU") == "IMU ERROR")
+    assert indicator(w, "IMU") == "IMU ERROR" and indicator(w, "GNSS") == "GNSS  OK"
+    assert value(w, "IMU", "roll") == NO_DATA and value(w, "IMU", "yaw") == NO_DATA
+    wait(6, lambda: ("INFO", "IMU", "IMU_OK") in logged(w.session.events_path))
+    assert indicator(w, "IMU") == "IMU  OK" and value(w, "IMU", "yaw") == "+120.0°"
+    log = logged(w.session.events_path)
+    assert log.count(("ERROR", "IMU", "IMU_ERROR")) == 1
+    assert log.index(("ERROR", "IMU", "IMU_ERROR")) < log.index(("INFO", "IMU", "IMU_OK"))
+
+    session = w.session
+    w.toggle_connection()
+    with open(session.telemetry_path, encoding="utf-8", newline="") as f:
+        bad = [r for r in csv.DictReader(f) if r["imu_status"] == "ERROR"]
+    assert len(bad) == 15 and all(r["roll"] == r["yaw"] == "" for r in bad)
+
+
 def test_gnss_lost_and_back_logs_both_transitions(station):
     packets = [telem(i, flags=2 if 10 <= i < 25 else 3) for i in range(70)]
     w = station(send(packets))
