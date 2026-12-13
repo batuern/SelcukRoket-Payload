@@ -51,3 +51,15 @@ analizi henüz gerçekleştirilmemiştir.
 
 Bu sonuçlar sentetik verilere aittir.
 Gerçek sensör gürültüsü henüz ölçülmemiştir.
+## Zaman Damgali Veri Formati
+
+- timestamp: Olcum zamani (UTC)
+- distance_m: Metre cinsinden mesafe
+- quality: Ornek kalite bilgisi
+
+[Veri Formati Dokumantasyonu](DATA_FORMAT.md)
+
+[Zaman Damgali Ornek Veriler](sample_timestamped.csv)
+
+Veriler sentetiktir. Sensor secimi ve gercek
+donanim dogrulamasi beklenmektedir.
