@@ -145,6 +145,36 @@ def test_lidar_dead_from_start_and_gnss_lost(station):
     assert "LIDAR  LIDAR_LOST  bağlandıktan beri hiç veri yok" in events(w)
 
 
+def test_lidar_out_of_range_is_yellow_not_error(station):
+    """Senaryo 2: 0xFFFE = zemin menzil dışında (yüksekte normal). Arıza değil: sarı, LIDAR_LOST yok."""
+    packets = [telem(i, lidar_cm=proto.LIDAR_OUT_OF_RANGE if i < 30 else 450) for i in range(60)]
+    w = station(send(packets))
+    wait(4, lambda: "LIDAR_OUT_OF_RANGE" in events(w))
+    wait(0.5)
+    assert indicator(w, "LIDAR") == "LIDAR OUT OF RANGE" and YELLOW in w.indicators["LIDAR"].styleSheet()
+    assert value(w, "LIDAR", "lidar_distance") == "OUT OF RANGE"
+    assert status(w, "LIDAR") == "OUT OF RANGE (arıza değil)"
+    wait(5, lambda: "LIDAR_IN_RANGE" in events(w))
+    wait(0.3)
+    assert indicator(w, "LIDAR") == "LIDAR  OK" and value(w, "LIDAR", "lidar_distance") == "4.50 m"
+    log = logged(w.session.events_path)
+    assert log.count(("INFO", "LIDAR", "LIDAR_OUT_OF_RANGE")) == 1    # her pakette tekrar yazılmaz
+    assert ("INFO", "LIDAR", "LIDAR_IN_RANGE") in log
+    assert not [e for e in log if e[1] == "LIDAR" and e[0] != "INFO"]   # LIDAR_LOST yok
+
+
+def test_lidar_out_of_range_then_broken_is_error(station):
+    """Menzil dışından sonra sensör koparsa (0xFFFF) sarı kalmamalı: LIDAR ERROR."""
+    packets = [telem(i, lidar_cm=proto.LIDAR_OUT_OF_RANGE if i < 15 else proto.INVALID_U16)
+               for i in range(70)]
+    w = station(send(packets))
+    wait(6, lambda: indicator(w, "LIDAR") == "LIDAR ERROR")
+    assert indicator(w, "LIDAR") == "LIDAR ERROR"
+    assert value(w, "LIDAR", "lidar_distance") == NO_DATA
+    assert ("ERROR", "LIDAR", "LIDAR_LOST") in logged(w.session.events_path)
+    assert "LIDAR_IN_RANGE" not in events(w)
+
+
 def test_gnss_lost_and_back_logs_both_transitions(station):
     packets = [telem(i, flags=2 if 10 <= i < 25 else 3) for i in range(70)]
     w = station(send(packets))

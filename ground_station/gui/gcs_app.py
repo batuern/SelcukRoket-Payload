@@ -360,6 +360,7 @@ class GroundStation(QMainWindow):
         self.rx_times = deque()         # son 1 sn'deki paket zamanları (Hz hesabı için)
         self.low_rate_since = None      # hız 5 Hz altına ne zaman düştü
         self.low_rate_warned = False
+        self.lidar_oor = False          # LiDAR menzil dışı mı (olayı sadece değişince yazmak için)
 
         # System göstergeleri. COMM: her TELEMETRY paketinde "seq" var, yani paket gelme zamanı.
         self.sensors = {
@@ -456,6 +457,7 @@ class GroundStation(QMainWindow):
         self.session_at = time.monotonic()
         self.rx_times.clear()
         self.low_rate_since, self.low_rate_warned = None, False
+        self.lidar_oor = False
         self.add_event("INFO", "APP", "SESSION_START", self.session.dir)
         self.reader = SerialReader(port, self.baud, self.session)
         self.reader.packet.connect(self.on_packet)
@@ -510,6 +512,12 @@ class GroundStation(QMainWindow):
         t = self.seen.get(key)
         return self.reader is not None and t is not None and now - t <= STALE_S
 
+    def lidar_out_of_range(self, now):
+        """LiDAR şu an menzil dışı mı? (0xFFFE: yüksekte normal, ARIZA DEĞİL.)
+        Menzil dışı bilgisi taze olmalı ve son mesafe ölçümünden daha yeni olmalı."""
+        t = self.seen.get("lidar_out_of_range")
+        return self.fresh("lidar_out_of_range", now) and t > self.seen.get("lidar_distance", -1.0)
+
     def refresh_status(self):
         now = time.monotonic()
         while self.rx_times and now - self.rx_times[0] > 1.0:
@@ -530,6 +538,9 @@ class GroundStation(QMainWindow):
     def _show_values(self, now, rate):
         for panel in self.panels.values():
             panel.show_values(self.values, lambda key: self.fresh(key, now))
+        if self.lidar_out_of_range(now):      # NO DATA yerine: ölçüm yok ama sensör sağlam
+            set_label(self.panels["LIDAR"].labels["lidar_distance"][0], "OUT OF RANGE",
+                      VALUE_STYLE + f"color: black; background: {YELLOW}; padding: 2px 8px;")
 
         if self.last_fix is None:
             set_label(self.fix_label, NO_DATA, NO_DATA_STYLE)
@@ -597,6 +608,17 @@ class GroundStation(QMainWindow):
         sensor.ok = ok
         return ok, text
 
+    def _check_lidar_range(self, now):
+        """Menzil dışı durumu DEĞİŞİNCE olay yazar (her pakette değil)."""
+        out = self.lidar_out_of_range(now)
+        if out == self.lidar_oor:
+            return
+        if out:
+            self.add_event("INFO", "LIDAR", "LIDAR_OUT_OF_RANGE", "zemin ölçüm menzili dışında (arıza değil)")
+        elif self.fresh("lidar_distance", now):   # gerçekten ölçüm geldi. Gelmediyse LIDAR_LOST yazılacak
+            self.add_event("INFO", "LIDAR", "LIDAR_IN_RANGE", "mesafe yeniden ölçülüyor")
+        self.lidar_oor = out
+
     def _show_sensors(self, now):
         if self.reader is None:
             for name, indicator in self.indicators.items():
@@ -605,7 +627,12 @@ class GroundStation(QMainWindow):
                 paint(self.panels[name].status, GREY, "BAĞLI DEĞİL")
             return
 
+        self._check_lidar_range(now)
         for name, sensor in self.sensors.items():   # COMM ilk: diğerlerinin olayı ona bakıyor
+            if name == "LIDAR" and self.lidar_oor:  # menzil dışı: sarı, LIDAR_LOST yazılmaz
+                paint(self.indicators[name], YELLOW, "LIDAR OUT OF RANGE", fg="black")
+                paint(self.panels[name].status, YELLOW, "OUT OF RANGE (arıza değil)", fg="black")
+                continue
             ok, text = self._update(sensor, now)
             color = GREY if ok is None else GREEN if ok else RED
             paint(self.indicators[name], color,
