@@ -244,7 +244,7 @@ def test_landing_zone_packet_shown_logged_and_not_counted_in_rate(station):
     wait(2.5)
     assert (w.lz_lat_label.text(), w.lz_lon_label.text()) == ("38.001100", "32.502200")
     assert w.lz_age_label.text().startswith("Bölge E, ")
-    assert 8 <= int(w.rate_label.text().split()[0]) <= 11   # LZ ile şişmiyor (~10 Hz)
+    assert 8 <= float(w.rate_label.text().split()[0]) <= 11   # LZ ile şişmiyor (~10 Hz)
     wait(4)                                     # son LZ ~2 sn'de geldi: şimdi 3 sn'den eski
     assert w.lz_lat_label.text() == NO_DATA and RED in w.lz_age_label.styleSheet()
     assert w.reader.lost == 0                   # LZ'nin seq'i de sayılıyor, kayıp sanılmıyor
@@ -334,6 +334,43 @@ def test_low_rate_is_logged_as_comm_latency(station):
     assert ("WARNING", "COMM", "COMM_LATENCY") in logged(w.session.events_path)
     assert "DÜŞÜK HIZ" in w.link_label.text() and RED in w.rate_label.styleSheet()
     assert "COMM_LOST" not in events(w)
+
+
+def test_exactly_five_hz_with_jitter_is_not_low_rate(station):
+    """Telsiz uçuşta tam 5 Hz gönderiyor (şartname sınırı). Geliş zamanı ±40 ms oynasa da ekranda
+    "DÜŞÜK HIZ" yanıp sönmemeli. (Eski 1 sn'lik sayımda A6 uçtan uca testinde %15 oranında görülüyordu.)"""
+    import random
+    rng = random.Random(3)
+
+    def play(conn):
+        start = time.monotonic()
+        for i in range(45):                      # 9 sn
+            time.sleep(max(0, start + i * 0.2 + rng.uniform(-0.04, 0.04) - time.monotonic()))
+            conn.sendall(telem(i, state=4))
+        time.sleep(1)
+    w = station(play)
+    wait(4)                                      # bağlantı + ilk 3 sn'lik pencere dolsun
+    low, end = 0, time.monotonic() + 4
+    while time.monotonic() < end:
+        wait(0.05)
+        low += "DÜŞÜK HIZ" in w.link_label.text()
+    assert low == 0 and "COMM_LATENCY" not in events(w)
+    assert 4.8 <= float(w.rate_label.text().split()[0]) <= 5.2
+
+
+def test_short_outage_does_not_cause_fake_low_rate(station):
+    """5 Hz'te 1.4 sn kesinti: COMM_LOST/COMM_OK yazılır, ama veri dönünce hız düşük SAYILMAZ
+    (kesinti öncesi paketler hız hesabına girmez)."""
+    packets = [telem(i, state=4) for i in range(60)]
+
+    def play(conn):                              # aynı bağlantıda: 4 sn veri, 1.4 sn sessizlik, 8 sn veri
+        send(packets[:20], period=0.2, hold=1.2)(conn)
+        send(packets[20:], period=0.2, hold=1)(conn)
+    w = station(play)
+    wait(16, lambda: w.reader.valid >= 60)
+    log = logged(w.session.events_path)
+    assert ("ERROR", "COMM", "COMM_LOST") in log and ("INFO", "COMM", "COMM_OK") in log
+    assert ("WARNING", "COMM", "COMM_LATENCY") not in log
 
 
 def test_disconnect_at_low_rate_does_not_log_fake_losses(station):

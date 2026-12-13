@@ -92,7 +92,7 @@ state, acc_*, gyr_*, batt_v, flags`. `*_status` o paketteki durumdur (OK / ERROR
 | IMU | `IMU_ERROR` / `IMU_OK` | Roll/Pitch/Yaw zaman aşımı* boyunca gelmedi (ya da `IMU_OK=0`) / geri geldi |
 | GNSS | `GNSS_LOST` / `GNSS_OK` | Geçerli konum zaman aşımı* boyunca gelmedi / geri geldi |
 | COMM | `COMM_LOST` / `COMM_OK` | Hiç TELEMETRY paketi zaman aşımı* boyunca gelmedi / geri geldi |
-| COMM | `COMM_LATENCY` / `COMM_RATE_OK` | Uçuşta hız 2 sn boyunca < 5 Hz / normale döndü (rampada kapalı) |
+| COMM | `COMM_LATENCY` / `COMM_RATE_OK` | Uçuşta hız 4 sn boyunca < 4.8 Hz / normale döndü (rampada kapalı) |
 | COMM | `CONNECTED`, `DISCONNECTED`, `PORT_OPEN_FAILED`, `PACKET_LOSS`, `SEQ_JUMP` | Port ve sıra numarası |
 | PARSER | `INVALID_PACKET` | CRC hatalı, yarım ya da bozuk paket (atılır, raw log'da durur) |
 | PARSER | `OUT_OF_RANGE` / `RANGE_OK`, `UNKNOWN_TYPE` | CRC doğru ama değer aralık dışı |
@@ -122,7 +122,15 @@ Kesin değerler Batuhan ve Aviyonik ile netleşince sadece `TIMEOUTS` değişir.
 - İletişim tamamen kesilirse COMM ile birlikte diğer sensörler de ERROR olur. Olay detayına "(iletişim de yok)" eklenir.
 - CRC'si doğru ama aralık dışı değerde (|Lat| > 90, |Lon| > 180, skor > 100) sadece o sensörün verisi atılır.
 - Kayıp paket `SEQ` ile bulunur. `T_MS` geri giderse "görev yükü yeniden başlamış olabilir" yazılır.
-- Uçuşta telemetri 2 sn boyunca 5 Hz'in altında kalırsa uyarı verilir (şartname 4.3.7). Rampada bu uyarı kapalı.
+- **Hız ölçümü (şartname 4.3.7, en az 5 Hz):** son 3 sn'deki (rampada 10 sn) paketlerin aralıklarından
+  ölçülür: (paket sayısı − 1) / (ilk ile son paket arası süre). Son kesintiden önceki paketler sayılmaz
+  (kesintiyi `COMM_LOST` yazar). 0.2 Hz ölçüm payı var: 4.8 Hz altı ekranda "DÜŞÜK HIZ" (turuncu).
+  4 sn sürerse event log'a `COMM_LATENCY` yazılır. Rampada bu uyarı kapalı.
+  - Neden: eskiden "son 1 sn'de kaç paket" sayılıyordu. Telsiz tam 5 Hz gönderince geliş zamanındaki küçük
+    oynamayla pencereye bazen 4 paket düşüyor, ekran yanıp sönüyordu (simülatörle uçtan uca testte uçuşun ~%15'i).
+  - Bilinmesi gereken: telsiz tam 5 Hz gönderdiği için **tek bir kayıp paket** bile son 3 sn'yi ~4.7 Hz yapar
+    ve ekranda 3 sn "DÜŞÜK HIZ" görünür. Bu ölçüm hatası değil, gerçekten 5 Hz altı. Şartnameye pay için
+    telsiz hızının 5 Hz'in biraz üstünde olması gerekir (Batuhan + Aviyonik).
 - İniş skoru DESCENT/LANDED'dan önce beklenmez: Landing kutusu "İNİŞTE HESAPLANACAK" yazar, hata sayılmaz.
 
 ## Bilinen eksikler ve açık noktalar

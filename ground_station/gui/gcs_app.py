@@ -41,7 +41,13 @@ TIMEOUTS = {
     "RAMPA": 5.0,   # 0.5 Hz'de ~2 paket kaybı. Rampada 0.2 Hz'e inerse ~12 sn yapılmalı
     "UÇUŞ": 0.6,    # 5 Hz'de 3 paket kaybı: tek tük kayıp alarm vermez, gerçek kesinti hemen görünür
 }
-RATE_WINDOW_S = {"RAMPA": 10.0, "UÇUŞ": 1.0}   # Hz kaç saniyelik pencerede ölçülür (0.5 Hz'i 1 sn'de ölçemeyiz)
+# Hz, bu penceredeki paketlerin ARALIKLARINDAN ölçülür: (paket sayısı - 1) / (ilk ile son paket arası).
+# Eskiden "son 1 sn'de kaç paket" sayılıyordu. Telsiz tam 5 Hz gönderince geliş zamanı biraz oynadıkça
+# pencereye bazen 4 paket düşüyor, ekranda "DÜŞÜK HIZ" yanıp sönüyordu (A6 uçtan uca testinde görüldü).
+RATE_WINDOW_S = {"RAMPA": 10.0, "UÇUŞ": 3.0}
+# Ölçüm payı: tam 5 Hz'te ölçüm 4.9-5.1 arası oynar. 4.8 altı "düşük" sayılır. Gerçek kayıp yine
+# yakalanır: 3 sn'de tek paket kaybı bile ölçümü ~4.6'ya düşürür.
+RATE_TOLERANCE_HZ = 0.2
 RAMP_STATES = ("IDLE", "ARMED")   # bu durumlarda RAMPA; diğer her durumda (bilinmeyen dahil) UÇUŞ
 FIRST_DATA_S = 3.0     # bağlandıktan sonra bu sürede hiç veri gelmeyen sensör hatalı sayılır
 # ERROR'dan OK'a dönmek için veri bu kadar süre KESİNTİSİZ gelmeli. Yoksa uçuşta 1 Hz'te her paket
@@ -50,7 +56,11 @@ RECOVER_S = 1.0
 LZ_STALE_S = 3.0       # LANDING_ZONE paketi 1 Hz gelir: bundan eskiyse koordinat NO DATA
 RECONNECT_S = 2.0      # bağlantı koparsa kaç saniyede bir yeniden denensin
 MIN_RATE_HZ = 5        # şartname 4.3.7: bilimsel veri yer istasyonuna en az 5 Hz (sadece UÇUŞ'ta)
-LOW_RATE_GRACE_S = 2.0 # hız bu kadar süre 5 Hz altında kalırsa uyar
+# Hız bu kadar süre düşük kalırsa event log'a COMM_LATENCY yazılır. Uçuştaki 3 sn'lik pencereden UZUN
+# olmalı: tek bir kayıp paket hızı 3 sn boyunca ~4.7 Hz gösterir (ekranda görünür, doğru), ama log'a
+# her tek kayıp için uyarı yazılmasın. Sadece süren düşüş yazılır.
+LOW_RATE_GRACE_S = 4.0
+RATE_SETTLE_S = 2.0    # bağlandıktan sonra bu kadar süre hız uyarısı yok (ölçüm otursun)
 
 BAD_EVENT_S = 1.0      # geçersiz veri olayı en fazla saniyede bir yazılır (raw log'da hepsi var)
 LANDING_STATES = ("DESCENT", "LANDED")   # iniş skoru bu durumlarda beklenir
@@ -562,8 +572,7 @@ class GroundStation(QMainWindow):
         now = time.monotonic()
         while self.rx_times and now - self.rx_times[0] > max(RATE_WINDOW_S.values()):
             self.rx_times.popleft()
-        window = RATE_WINDOW_S[self.mode()]    # uçuşta son 1 sn, rampada son 10 sn
-        rate = sum(1 for t in self.rx_times if now - t <= window) / window
+        rate = self._measure_rate(now)
 
         self._log_mode()
         self._show_values(now, rate)
@@ -576,6 +585,28 @@ class GroundStation(QMainWindow):
             self.statusBar().showMessage(
                 f"● KAYIT: {self.session.dir}   |   {r.valid} geçerli  •  "
                 f"{r.invalid} geçersiz  •  {r.lost} kayıp paket")
+
+    def _measure_rate(self, now):
+        """Paket hızı (Hz): penceredeki paketlerin aralıklarından. Pencere uçuşta 3 sn, rampada 10 sn.
+        Veri kesildiyse (zaman aşımı) 0: eski paketlerden hesaplanmış hız gösterilmesin.
+        Sadece SON KESİNTİDEN SONRAKİ paketler sayılır: kesintiyi COMM_LOST zaten yazdı. Yoksa
+        veri geri geldikten sonra 3 sn boyunca hız düşük görünür, sahte COMM_LATENCY yazılırdı."""
+        stale = self.stale_s()
+        if self.last_packet is None or now - self.last_packet > stale:
+            return 0.0
+        window = RATE_WINDOW_S[self.mode()]
+        times = [self.rx_times[-1]]
+        for t in reversed(list(self.rx_times)[:-1]):   # sondan geriye: kesinti ya da pencere sonuna kadar
+            if now - t > window or times[0] - t > stale:
+                break
+            times.insert(0, t)
+        if len(times) < 2:
+            return 0.0
+        return (len(times) - 1) / (times[-1] - times[0])
+
+    def is_low_rate(self, rate):
+        """Şartname 4.3.7: uçuşta en az 5 Hz (ölçüm payıyla). Rampada 0.5 Hz normal: hiç düşük değil."""
+        return self.mode() == "UÇUŞ" and rate < MIN_RATE_HZ - RATE_TOLERANCE_HZ
 
     def _show_values(self, now, rate):
         for panel in self.panels.values():
@@ -597,8 +628,8 @@ class GroundStation(QMainWindow):
             set_label(self.rate_label, NO_DATA, NO_DATA_STYLE)
             set_label(self.age_label, NO_DATA, NO_DATA_STYLE)
             return
-        low = self.mode() == "UÇUŞ" and rate < MIN_RATE_HZ    # rampada 0.5 Hz normal, kırmızı değil
-        set_label(self.rate_label, f"{rate:g} Hz", VALUE_STYLE + (f"color: {RED};" if low else ""))
+        set_label(self.rate_label, f"{rate:.1f} Hz",
+                  VALUE_STYLE + (f"color: {RED};" if self.is_low_rate(rate) else ""))
         if self.last_packet is None:
             set_label(self.age_label, NO_DATA, NO_DATA_STYLE)
         else:
@@ -718,30 +749,29 @@ class GroundStation(QMainWindow):
             self._link(RED, "BAĞLANTI YOK — yeniden deneniyor")
         elif self.last_packet is None or now - self.last_packet > self.stale_s():
             self._link(ORANGE, "BAĞLI — VERİ GELMİYOR")
-        elif self.mode() == "UÇUŞ" and rate < MIN_RATE_HZ:
-            self._link(ORANGE, f"BAĞLI — DÜŞÜK HIZ {rate:g} Hz (< {MIN_RATE_HZ})")
+        elif self.is_low_rate(rate):
+            self._link(ORANGE, f"BAĞLI — DÜŞÜK HIZ {rate:.1f} Hz (< {MIN_RATE_HZ})")
         else:
-            self._link(GREEN, f"BAĞLI  •  {rate:g} Hz  •  {self.mode()}")
+            self._link(GREEN, f"BAĞLI  •  {rate:.1f} Hz  •  {self.mode()}")
 
     def _check_rate(self, now, rate):
-        """Şartname 4.3.7: veri en az 5 Hz gelmeli. 2 sn boyunca altında kalırsa olay yaz.
+        """Şartname 4.3.7: veri en az 5 Hz gelmeli. LOW_RATE_GRACE_S (4 sn) boyunca altında kalırsa olay yaz.
         Sadece UÇUŞ'ta: rampada görev yükü bilerek 0.5 Hz gönderiyor.
         (Veri hiç gelmiyorsa bunu COMM göstergesi zaten yazıyor.)"""
         receiving = (self.linked and self.last_packet is not None
                      and now - self.last_packet <= self.stale_s())
-        if self.mode() == "RAMPA":
-            receiving = False                  # hız kontrolü yok: sayacı sıfırla (aşağıdaki son dal)
-        settled = self.linked_at is not None and now - self.linked_at > LOW_RATE_GRACE_S
-        if receiving and settled and rate < MIN_RATE_HZ:
+        settled = self.linked_at is not None and now - self.linked_at > RATE_SETTLE_S
+        low = self.is_low_rate(rate)           # rampada hep False: uyarı yok
+        if receiving and settled and low:
             if self.low_rate_since is None:
                 self.low_rate_since = now
             if not self.low_rate_warned and now - self.low_rate_since >= LOW_RATE_GRACE_S:
                 self.add_event("WARNING", "COMM", "COMM_LATENCY",
-                               f"veri hızı {rate} Hz (şartname: en az {MIN_RATE_HZ} Hz)")
+                               f"veri hızı {rate:.1f} Hz (şartname: en az {MIN_RATE_HZ} Hz)")
                 self.low_rate_warned = True
-        elif receiving and rate >= MIN_RATE_HZ:
+        elif receiving and not low:
             if self.low_rate_warned:
-                self.add_event("INFO", "COMM", "COMM_RATE_OK", f"veri hızı normale döndü: {rate} Hz")
+                self.add_event("INFO", "COMM", "COMM_RATE_OK", f"veri hızı normale döndü: {rate:.1f} Hz")
             self.low_rate_since, self.low_rate_warned = None, False
         elif not receiving:
             # veri hiç gelmiyor: hız ölçülemez, sayacı sıfırla (kesintiyi COMM zaten yazıyor).
