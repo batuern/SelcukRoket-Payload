@@ -477,6 +477,9 @@ class GroundStation(QMainWindow):
         self.port_edit.setEnabled(False)
 
     def stop_session(self, reason):
+        # Kapanırken durum kontrolü çalışmasın: wait() sırasında veri gelmiyor, yoksa event log'a
+        # SESSION_END'den hemen önce sahte COMM_LOST/LIDAR_LOST... yazılır (düşük hızda görüldü).
+        self.timer.stop()
         self.reader.stop()
         self.reader.wait()
         QApplication.processEvents()   # thread'den kuyrukta kalan olaylar da log'a girsin
@@ -498,6 +501,7 @@ class GroundStation(QMainWindow):
         self.linked_at = self.session_at = None
         self.connect_btn.setText("Bağlan")
         self.port_edit.setEnabled(True)
+        self.timer.start(200)
         self.refresh_status()
 
     def on_link(self, up):

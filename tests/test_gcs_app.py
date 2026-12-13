@@ -17,7 +17,7 @@ try:
 
     from common.protocol import packet as proto
     from ground_station.gui import gcs_app
-    from ground_station.gui.gcs_app import GREEN, NO_DATA, RED, YELLOW
+    from ground_station.gui.gcs_app import GREEN, NO_DATA, ORANGE, RED, YELLOW
     app = QApplication.instance() or QApplication([])
     MISSING = ""
 except ImportError as e:          # PySide6/pyserial kurulu değil
@@ -143,6 +143,35 @@ def test_lidar_dead_from_start_and_gnss_lost(station):
     assert log.count(("ERROR", "LIDAR", "LIDAR_LOST")) == 1        # her pakette tekrar yazılmaz
     assert log.count(("ERROR", "GNSS", "GNSS_LOST")) == 1
     assert "LIDAR  LIDAR_LOST  bağlandıktan beri hiç veri yok" in events(w)
+
+
+def test_lidar_lost_mid_flight_and_back(station):
+    """Senaryo 1 + 8: LiDAR uçuş ortasında kopar (0xFFFF), sonra geri gelir. OK'a dönmek için
+    veri RECOVER_S (1 sn) kesintisiz gelmeli."""
+    packets = [telem(i, lidar_cm=proto.INVALID_U16 if 10 <= i < 25 else 450) for i in range(70)]
+    w = station(send(packets))
+    wait(4, lambda: indicator(w, "LIDAR") == "LIDAR ERROR")
+    assert indicator(w, "LIDAR") == "LIDAR ERROR" and RED in w.indicators["LIDAR"].styleSheet()
+    assert value(w, "LIDAR", "lidar_distance") == NO_DATA
+    wait(6, lambda: ("INFO", "LIDAR", "LIDAR_OK") in logged(w.session.events_path))
+    log = logged(w.session.events_path)
+    assert log.count(("ERROR", "LIDAR", "LIDAR_LOST")) == 1
+    assert log.index(("ERROR", "LIDAR", "LIDAR_LOST")) < log.index(("INFO", "LIDAR", "LIDAR_OK"))
+    assert indicator(w, "LIDAR") == "LIDAR  OK" and "sn kesinti" in events(w)
+
+
+def test_comm_lost_shows_big_warning_and_last_fix_with_time(station):
+    """Senaryo 5 (Alparslan'ın notu): telsiz koparsa üstte büyük uyarı, GNSS kutusunda son
+    geçerli konum SAATİYLE kalır ve turuncu olur (konum eski). Kurtarma ekibi buraya gider."""
+    w = station(send([telem(i, lat=38.123456, lon=32.654321) for i in range(15)], hold=6))
+    wait(5, lambda: indicator(w, "COMM") == "COMM ERROR")
+    assert indicator(w, "COMM") == "COMM ERROR" and RED in w.indicators["COMM"].styleSheet()
+    assert w.link_label.text() == "BAĞLI — VERİ GELMİYOR"              # port açık, paket yok
+    fix = w.fix_label.text()
+    assert fix.startswith("38.123456, 32.654321\n") and "önce" in fix   # saat + ne kadar önce
+    assert ORANGE in w.fix_label.styleSheet()
+    assert value(w, "GNSS", "latitude") == NO_DATA                      # canlı değer gibi gösterilmez
+    assert ("ERROR", "COMM", "COMM_LOST") in logged(w.session.events_path)
 
 
 def test_lidar_out_of_range_is_yellow_not_error(station):
@@ -305,6 +334,18 @@ def test_low_rate_is_logged_as_comm_latency(station):
     assert ("WARNING", "COMM", "COMM_LATENCY") in logged(w.session.events_path)
     assert "DÜŞÜK HIZ" in w.link_label.text() and RED in w.rate_label.styleSheet()
     assert "COMM_LOST" not in events(w)
+
+
+def test_disconnect_at_low_rate_does_not_log_fake_losses(station):
+    """Kes'e basınca okuma thread'i beklenirken veri gelmez. 3 Hz'te bu sahte COMM_LOST,
+    LIDAR_LOST... yazdırıyordu (simülatörle görüldü). Kapanışta sadece SESSION_END olmalı."""
+    w = station(send([telem(i) for i in range(40)], period=1 / 3))
+    wait(4)
+    session = w.session
+    w.toggle_connection()
+    log = logged(session.events_path)
+    assert log[-1] == ("INFO", "APP", "SESSION_END")
+    assert not [e for e in log if e[0] == "ERROR"]
 
 
 def test_very_slow_data_does_not_flood_the_log(station):
