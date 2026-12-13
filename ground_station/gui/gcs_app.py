@@ -260,6 +260,8 @@ class SerialReader(QThread):
             self.event.emit("INFO", "PAYLOAD", "FLIGHT_EVENT", f"{data['event']} (arg {data['arg']})")
         elif kind == "ACK":
             self.event.emit("INFO", "PAYLOAD", "ACK", f"{data['cmd']} {data['ack']}")
+        elif kind == "LANDING_ZONE":
+            pass   # TELEMETRY zaten zone/skor/durumu taşıyor. Koordinatı gösterme/kayıt: Sümeyra (raw.log'da var)
         elif kind != "CMD":
             self.event.emit("WARNING", "PARSER", "UNKNOWN_TYPE", f"bilinmeyen paket tipi {kind}")
 

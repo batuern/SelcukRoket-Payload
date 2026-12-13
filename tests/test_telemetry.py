@@ -41,7 +41,17 @@ def test_protocol_examples():
     assert decode_frame(packets[6])["event"] == "APOGEE"
     assert decode_frame(packets[8])["ack"] == "OK"
     out = FrameBuffer().feed(b"".join(packets.values()))
-    assert len(good(out)) == 8                      # 9. örneğin CRC'si bozuk
+    assert len(good(out)) == 9                      # 10. örneğin CRC'si bozuk
+    # v0.3 alanları
+    assert (d["landing_status"], d["landing_zone"], d["flatness"], d["slope"], d["obstacle"]) == (
+        "SAFE", "E", 92, 4.2, "NO")
+    assert d["imu_status"] == "OK" and d["roll"] == pytest.approx(-2.0)
+    assert decode_frame(packets[2])["lidar_status"] == "OUT_OF_RANGE" and "lidar_distance" not in decode_frame(packets[2])
+    assert decode_frame(packets[4])["imu_status"] == "OK"
+    lz = decode_frame(packets[9])                   # 0x04 LANDING_ZONE
+    assert lz["type"] == "LANDING_ZONE" and lz["landing_zone"] == "E" and lz["landing_status"] == "SAFE"
+    assert lz["lz_latitude"] == pytest.approx(38.02621) and lz["lz_longitude"] == pytest.approx(32.50905)
+    assert lz["landing_score"] == 87
 
 
 def test_random_splits_give_same_frames():
@@ -111,7 +121,7 @@ def test_invalid_values_are_omitted():
     d = decode_frame(telem(1, lidar_cm=proto.INVALID_U16, lz=proto.INVALID_U8, flags=0))
     assert not {"lidar_distance", "landing_score", "latitude", "longitude"} & d.keys()
     assert "landing_status" not in d and d["range_errors"] == []
-    assert (d["lidar_status"], d["gnss_status"], d["imu_status"]) == ("ERROR", "ERROR", "OK")
+    assert (d["lidar_status"], d["gnss_status"], d["imu_status"]) == ("ERROR", "ERROR", "ERROR")  # v0.3: IMU_OK=0
 
 
 def test_out_of_range_drops_only_that_sensor():
@@ -130,3 +140,22 @@ def test_unknown_type_is_named_not_crashed():
 def test_wrong_payload_length_raises_valueerror():
     with pytest.raises(ValueError):
         decode_frame(proto.encode(proto.TYPE_TELEMETRY, 1, 1, b"abc"))
+
+
+def test_imu_not_ok_drops_imu_values():
+    """FLAGS.IMU_OK=0: IMU değerleri geçersiz, sözlüğe konmaz (GNSS_OK=0 ile aynı kural)."""
+    d = decode_frame(telem(1, flags=0b001))          # GNSS_OK=1, IMU_OK=0
+    assert d["imu_status"] == "ERROR"
+    assert not any(k in d for k in ("roll", "pitch", "yaw", "acc_x", "gyr_x"))
+    assert d["latitude"] == pytest.approx(38.0262)
+
+
+def test_v03_fields_range_and_invalid():
+    ok = decode_frame(telem(1, flags=0b011 | (2 << 2), lz_zone=ord("A"), flatness=100, slope_deg=90.0, obstacle=1))
+    assert (ok["landing_status"], ok["landing_zone"], ok["flatness"], ok["slope"], ok["obstacle"]) == (
+        "RISKY", "A", 100, 90.0, "YES") and not ok["range_errors"]
+    none = decode_frame(telem(2, flags=0b011))       # status 0, zone 0, alanlar geçersiz: boş kalır
+    assert not any(k in none for k in ("landing_status", "landing_zone", "flatness", "slope", "obstacle"))
+    bad_values = decode_frame(telem(3, flags=0b011, lz_zone=ord("Z"), flatness=101, slope_deg=120.0, obstacle=2))
+    assert sorted(bad_values["range_errors"]) == ["FLATNESS", "LZ_ZONE", "OBSTACLE", "SLOPE"]
+    assert not any(k in bad_values for k in ("landing_zone", "flatness", "slope", "obstacle"))
