@@ -61,7 +61,7 @@ GROUPS = {
     "GNSS": [("latitude", "Latitude", "{:.6f}"), ("longitude", "Longitude", "{:.6f}"),
              ("altitude", "Altitude", "{:.1f} m")],
     "IMU": [("roll", "Roll", "{:+.1f}°"), ("pitch", "Pitch", "{:+.1f}°"),
-            ("yaw", "Yaw", "{:+.1f}°")],
+            ("yaw", "Yaw (göreli)", "{:+.1f}°")],   # manyetometre yok: kuzeye göre değil, kayabilir
     "LIDAR": [("lidar_distance", "Distance", "{:.2f} m"), ("flatness", "Flatness", "{:.0f} %"),
               ("slope", "Slope", "{:.1f}°"), ("obstacle", "Obstacle", "{}")],
     "LANDING": [("landing_zone", "Zone", "{}"), ("landing_score", "Score", "{:.0f} / 100"),
