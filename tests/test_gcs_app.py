@@ -205,7 +205,7 @@ def test_lidar_out_of_range_then_broken_is_error(station):
 
 
 def test_imu_not_ok_flag_shows_imu_error_and_recovers(station):
-    """Senaryo 4: IMU_OK=0 (flags bit1). decode roll/pitch/yaw koymaz: STALE_S sonra IMU ERROR.
+    """Senaryo 4: IMU_OK=0 (flags bit1). decode roll/pitch/yaw koymaz: zaman aşımı sonra IMU ERROR.
     GNSS etkilenmemeli. CSV'de IMU alanları BOŞ olmalı (önceki değerle doldurulmaz)."""
     packets = [telem(i, flags=1 if 10 <= i < 25 else 3) for i in range(70)]
     w = station(send(packets))
@@ -315,7 +315,7 @@ def test_silence_then_reconnect(station):
     log = logged(w.session.events_path)
     assert ("ERROR", "COMM", "DISCONNECTED") in log
     assert log.index(("ERROR", "COMM", "COMM_LOST")) < log.index(("INFO", "COMM", "COMM_OK"))
-    assert "GNSS_LOST  500 ms'den uzun süredir veri yok (iletişim de yok)" in events(w)
+    assert "GNSS_LOST  600 ms'den uzun süredir veri yok (UÇUŞ) (iletişim de yok)" in events(w)
 
 
 def test_no_packets_at_all(station):
@@ -349,12 +349,47 @@ def test_disconnect_at_low_rate_does_not_log_fake_losses(station):
 
 
 def test_very_slow_data_does_not_flood_the_log(station):
-    """1 Hz: her paket 500 ms taze, 500 ms bayat. Gösterge yanıp sönmemeli, log dolmamalı."""
+    """Uçuşta 1 Hz: her paket 600 ms taze, 400 ms bayat. Gösterge yanıp sönmemeli, log dolmamalı."""
     w = station(send([telem(i) for i in range(8)], period=1.0))
     wait(7)
     log = logged(w.session.events_path)
     assert log.count(("ERROR", "COMM", "COMM_LOST")) == 1 and ("INFO", "COMM", "COMM_OK") not in log
     assert indicator(w, "COMM") == "COMM ERROR"
+
+
+def test_ramp_slow_data_is_normal_not_error(station):
+    """A5: rampada (IDLE/ARMED) görev yükü 0.5 Hz gönderir (Aviyonik raporu). 2 sn'de bir paket
+    normal: ERROR yok, 5 Hz uyarısı yok, Hz kırmızı değil."""
+    w = station(send([telem(i, state=1) for i in range(6)], period=2.0))
+    wait(9)
+    log = logged(w.session.events_path)
+    assert ("INFO", "APP", "TIMEOUT_MODE") in log and "RAMPA: zaman aşımı 5 sn" in events(w)
+    assert not [e for e in log if e[0] in ("ERROR", "WARNING")]
+    assert indicator(w, "COMM") == "COMM  OK" and indicator(w, "GNSS") == "GNSS  OK"
+    assert "RAMPA" in w.link_label.text() and RED not in w.rate_label.styleSheet()
+
+
+def test_ramp_silence_is_error_after_ramp_timeout(station):
+    """Rampada da kesinti yakalanmalı, ama 5 sn sonra (0.6 sn değil)."""
+    w = station(send([telem(i, state=1) for i in range(2)], period=2.0, hold=8))
+    wait(3, lambda: w.reader.valid == 2)
+    last = time.monotonic()                    # son paket aşağı yukarı şimdi geldi
+    wait(3.5)
+    assert "COMM_LOST" not in events(w)        # 3.5 sn sessizlik rampada normal
+    wait(3, lambda: "COMM_LOST" in events(w))
+    assert "COMM_LOST" in events(w) and time.monotonic() - last >= 4.5
+    assert "5 sn'den uzun süredir veri yok (RAMPA)" in events(w)
+
+
+def test_ramp_to_flight_switches_to_strict_timeout(station):
+    """Kalkışta (ARMED -> ASCENT) eşik 0.6 sn'ye iner: uçuşta kesinti hemen görünmeli."""
+    packets = [telem(i, state=1) for i in range(2)] + [telem(i, state=2) for i in range(2, 22)]
+    w = station(send(packets, period=0.1, hold=5))
+    wait(4, lambda: w.reader.valid == 22)
+    stop = time.monotonic()
+    wait(2, lambda: "COMM_LOST" in events(w))
+    assert "COMM_LOST" in events(w) and time.monotonic() - stop < 1.2
+    assert "UÇUŞ: zaman aşımı 600 ms" in events(w) and "RAMPA: zaman aşımı" in events(w)
 
 
 def test_v03_fields_are_shown_with_units_and_colors(station):

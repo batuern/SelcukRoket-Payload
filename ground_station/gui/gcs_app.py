@@ -33,17 +33,23 @@ from ground_station.session_logging.session_log import SessionLog, now_iso
 from ground_station.telemetry.decode import decode_frame
 from ground_station.telemetry.frames import FrameBuffer
 
-# Bir sensörden bu kadar saniye veri gelmezse ERROR. 10 Hz'de 500 ms = arka arkaya 5 paket
-# kaybı. Radyoda tek tük kayıp (1-2 paket) alarm vermez, gerçek kesinti yarım saniyede görünür.
-# Plan: 500 ms. Saha testinde yanlış alarm çıkarsa artırılacak.
-STALE_S = 0.5
+# Zaman aşımı UÇUŞ MODUNA göre (Aviyonik telsiz raporu, 10 Ara): görev yükü rampada 0.5 Hz
+# (2 sn'de bir paket), uçuşta 5 Hz gönderiyor. Tek eşik olsaydı rampada ekran sürekli ERROR olurdu.
+# Bir sensörden bu kadar saniye veri gelmezse ERROR. Kesin değerler Batuhan + Aviyonik ile
+# netleşince SADECE bu iki sözlük değişir.
+TIMEOUTS = {
+    "RAMPA": 5.0,   # 0.5 Hz'de ~2 paket kaybı. Rampada 0.2 Hz'e inerse ~12 sn yapılmalı
+    "UÇUŞ": 0.6,    # 5 Hz'de 3 paket kaybı: tek tük kayıp alarm vermez, gerçek kesinti hemen görünür
+}
+RATE_WINDOW_S = {"RAMPA": 10.0, "UÇUŞ": 1.0}   # Hz kaç saniyelik pencerede ölçülür (0.5 Hz'i 1 sn'de ölçemeyiz)
+RAMP_STATES = ("IDLE", "ARMED")   # bu durumlarda RAMPA; diğer her durumda (bilinmeyen dahil) UÇUŞ
 FIRST_DATA_S = 3.0     # bağlandıktan sonra bu sürede hiç veri gelmeyen sensör hatalı sayılır
-# ERROR'dan OK'a dönmek için veri bu kadar süre KESİNTİSİZ gelmeli. Yoksa 2 Hz altında her paket
-# 500 ms taze, 500 ms bayat olur: gösterge yanıp söner, event log her saniye LOST/OK ile dolar.
+# ERROR'dan OK'a dönmek için veri bu kadar süre KESİNTİSİZ gelmeli. Yoksa uçuşta 1 Hz'te her paket
+# 600 ms taze, 400 ms bayat olur: gösterge yanıp söner, event log her saniye LOST/OK ile dolar.
 RECOVER_S = 1.0
 LZ_STALE_S = 3.0       # LANDING_ZONE paketi 1 Hz gelir: bundan eskiyse koordinat NO DATA
 RECONNECT_S = 2.0      # bağlantı koparsa kaç saniyede bir yeniden denensin
-MIN_RATE_HZ = 5        # şartname 4.3.7: bilimsel veri yer istasyonuna en az 5 Hz
+MIN_RATE_HZ = 5        # şartname 4.3.7: bilimsel veri yer istasyonuna en az 5 Hz (sadece UÇUŞ'ta)
 LOW_RATE_GRACE_S = 2.0 # hız bu kadar süre 5 Hz altında kalırsa uyar
 
 BAD_EVENT_S = 1.0      # geçersiz veri olayı en fazla saniyede bir yazılır (raw log'da hepsi var)
@@ -97,6 +103,11 @@ def ago(seconds):
     if seconds < 60:
         return f"{seconds:.0f} sn önce"
     return f"{seconds // 60:.0f} dk {seconds % 60:.0f} sn önce"
+
+
+def duration(seconds):
+    """Zaman aşımı süresi okunaklı: 0.6 -> '600 ms', 5.0 -> '5 sn'."""
+    return f"{seconds * 1000:.0f} ms" if seconds < 1 else f"{seconds:g} sn"
 
 
 def landing_style(status):
@@ -282,7 +293,7 @@ class SerialReader(QThread):
 # ---------------------------------------------------------------- sensör durumu
 class Sensor:
     """Bir sensörün OK/ERROR durumu. Sensörün alanlarına en son ne zaman veri geldiğine bakılır:
-    STALE_S'den eskiyse ERROR. Olay sadece durum DEĞİŞİNCE yazılır (OK->ERROR, ERROR->OK)."""
+    moda göre zaman aşımından (TIMEOUTS) eskiyse ERROR. Olay sadece durum DEĞİŞİNCE yazılır (OK->ERROR, ERROR->OK)."""
 
     def __init__(self, name, keys, error_text, lost_event, ok_event, source=None, level="ERROR"):
         self.name = name                     # göstergedeki ad
@@ -360,11 +371,12 @@ class GroundStation(QMainWindow):
         # Son geçerli GNSS konumu: (lat, lon, saat, monotonic). Bilerek SİLİNMEZ, yeni oturumda
         # da ekranda kalır: kurtarma ekibi son geçerli konuma gider (şartname EK-8, 4.2.17).
         self.last_fix = None
-        self.rx_times = deque()         # son 1 sn'deki paket zamanları (Hz hesabı için)
+        self.rx_times = deque()         # son paket zamanları (Hz hesabı için, en çok RATE_WINDOW_S kadar)
         self.low_rate_since = None      # hız 5 Hz altına ne zaman düştü
         self.low_rate_warned = False
         self.lidar_oor = False          # LiDAR menzil dışı mı (olayı sadece değişince yazmak için)
         self.last_lz = None             # son LANDING_ZONE paketi: (sözlük, monotonic)
+        self.mode_logged = None         # event log'a yazılan son mod (RAMPA/UÇUŞ), değişince yazılır
 
         # System göstergeleri. COMM: her TELEMETRY paketinde "seq" var, yani paket gelme zamanı.
         self.sensors = {
@@ -466,6 +478,7 @@ class GroundStation(QMainWindow):
         self.low_rate_since, self.low_rate_warned = None, False
         self.lidar_oor = False
         self.last_lz = None
+        self.mode_logged = None
         self.add_event("INFO", "APP", "SESSION_START", self.session.dir)
         self.reader = SerialReader(port, self.baud, self.session)
         self.reader.packet.connect(self.on_packet)
@@ -525,10 +538,19 @@ class GroundStation(QMainWindow):
         self.last_lz = (data, time.monotonic())
         self.refresh_status()
 
+    def mode(self):
+        """RAMPA ya da UÇUŞ. Son bilinen uçuş durumuna bakar (veri kesik olsa bile son durum geçerli).
+        Durum hiç bilinmiyorsa UÇUŞ: sıkı eşik, hata geç değil erken görünsün."""
+        return "RAMPA" if self.values.get("state") in RAMP_STATES else "UÇUŞ"
+
+    def stale_s(self):
+        """Şu anki moda göre zaman aşımı (sn)."""
+        return TIMEOUTS[self.mode()]
+
     def fresh(self, key, now):
-        """Bu alana son STALE_S içinde veri geldi mi? (Bağlı değilken hiçbir alan taze değil.)"""
+        """Bu alana son stale_s() içinde veri geldi mi? (Bağlı değilken hiçbir alan taze değil.)"""
         t = self.seen.get(key)
-        return self.reader is not None and t is not None and now - t <= STALE_S
+        return self.reader is not None and t is not None and now - t <= self.stale_s()
 
     def lidar_out_of_range(self, now):
         """LiDAR şu an menzil dışı mı? (0xFFFE: yüksekte normal, ARIZA DEĞİL.)
@@ -538,10 +560,12 @@ class GroundStation(QMainWindow):
 
     def refresh_status(self):
         now = time.monotonic()
-        while self.rx_times and now - self.rx_times[0] > 1.0:
+        while self.rx_times and now - self.rx_times[0] > max(RATE_WINDOW_S.values()):
             self.rx_times.popleft()
-        rate = len(self.rx_times)
+        window = RATE_WINDOW_S[self.mode()]    # uçuşta son 1 sn, rampada son 10 sn
+        rate = sum(1 for t in self.rx_times if now - t <= window) / window
 
+        self._log_mode()
         self._show_values(now, rate)
         self._show_sensors(now)
         self._show_link(now, rate)
@@ -573,14 +597,14 @@ class GroundStation(QMainWindow):
             set_label(self.rate_label, NO_DATA, NO_DATA_STYLE)
             set_label(self.age_label, NO_DATA, NO_DATA_STYLE)
             return
-        set_label(self.rate_label, f"{rate} Hz",
-                  VALUE_STYLE + (f"color: {RED};" if rate < MIN_RATE_HZ else ""))
+        low = self.mode() == "UÇUŞ" and rate < MIN_RATE_HZ    # rampada 0.5 Hz normal, kırmızı değil
+        set_label(self.rate_label, f"{rate:g} Hz", VALUE_STYLE + (f"color: {RED};" if low else ""))
         if self.last_packet is None:
             set_label(self.age_label, NO_DATA, NO_DATA_STYLE)
         else:
             age = now - self.last_packet
             text = f"{age * 1000:.0f} ms önce" if age < 10 else ago(age)
-            set_label(self.age_label, text, VALUE_STYLE + (f"color: {RED};" if age > STALE_S else ""))
+            set_label(self.age_label, text, VALUE_STYLE + (f"color: {RED};" if age > self.stale_s() else ""))
 
     def _show_landing_zone(self, now):
         """Seçilen iniş bölgesinin koordinatı (1 Hz). LZ_STALE_S'den eskiyse koordinat NO DATA,
@@ -612,7 +636,7 @@ class GroundStation(QMainWindow):
                 return None, "VERİ BEKLENİYOR"
             return False, f"{sensor.error_text}  (hiç veri yok)"
         age = now - min(times)
-        if age <= STALE_S:
+        if age <= self.stale_s():
             return True, "OK"
         return False, f"{sensor.error_text}  ({age:.1f} sn)"
 
@@ -634,7 +658,7 @@ class GroundStation(QMainWindow):
             if sensor.down_since is None:
                 detail = f"bağlandıktan beri hiç veri yok ({FIRST_DATA_S:.0f} sn)"
             else:
-                detail = f"{STALE_S * 1000:.0f} ms'den uzun süredir veri yok"
+                detail = f"{duration(self.stale_s())}'den uzun süredir veri yok ({self.mode()})"
             if sensor is not self.sensors["COMM"] and self.sensors["COMM"].ok is False:
                 detail += " (iletişim de yok)"
             self.add_event(sensor.level, sensor.source, sensor.lost_event, detail)
@@ -692,17 +716,21 @@ class GroundStation(QMainWindow):
             self._link(GREY, "BAĞLI DEĞİL")
         elif not self.linked:
             self._link(RED, "BAĞLANTI YOK — yeniden deneniyor")
-        elif self.last_packet is None or now - self.last_packet > STALE_S:
+        elif self.last_packet is None or now - self.last_packet > self.stale_s():
             self._link(ORANGE, "BAĞLI — VERİ GELMİYOR")
-        elif rate < MIN_RATE_HZ:
-            self._link(ORANGE, f"BAĞLI — DÜŞÜK HIZ {rate} Hz (< {MIN_RATE_HZ})")
+        elif self.mode() == "UÇUŞ" and rate < MIN_RATE_HZ:
+            self._link(ORANGE, f"BAĞLI — DÜŞÜK HIZ {rate:g} Hz (< {MIN_RATE_HZ})")
         else:
-            self._link(GREEN, f"BAĞLI  •  {rate} Hz")
+            self._link(GREEN, f"BAĞLI  •  {rate:g} Hz  •  {self.mode()}")
 
     def _check_rate(self, now, rate):
         """Şartname 4.3.7: veri en az 5 Hz gelmeli. 2 sn boyunca altında kalırsa olay yaz.
+        Sadece UÇUŞ'ta: rampada görev yükü bilerek 0.5 Hz gönderiyor.
         (Veri hiç gelmiyorsa bunu COMM göstergesi zaten yazıyor.)"""
-        receiving = self.linked and self.last_packet is not None and now - self.last_packet <= STALE_S
+        receiving = (self.linked and self.last_packet is not None
+                     and now - self.last_packet <= self.stale_s())
+        if self.mode() == "RAMPA":
+            receiving = False                  # hız kontrolü yok: sayacı sıfırla (aşağıdaki son dal)
         settled = self.linked_at is not None and now - self.linked_at > LOW_RATE_GRACE_S
         if receiving and settled and rate < MIN_RATE_HZ:
             if self.low_rate_since is None:
@@ -719,6 +747,16 @@ class GroundStation(QMainWindow):
             # veri hiç gelmiyor: hız ölçülemez, sayacı sıfırla (kesintiyi COMM zaten yazıyor).
             # Böylece kesintiden dönerken hız sıfırdan yükselirken yanlış alarm çıkmaz.
             self.low_rate_since = None
+
+    def _log_mode(self):
+        """Mod (RAMPA/UÇUŞ) DEĞİŞİNCE event log'a yaz: hangi eşiğin ne zaman geçerli olduğu
+        sonradan log'dan okunabilsin. Durum hiç gelmediyse yazılmaz."""
+        if self.reader is None or "state" not in self.values or self.mode() == self.mode_logged:
+            return
+        self.mode_logged = self.mode()
+        rate = f", en az {MIN_RATE_HZ} Hz" if self.mode() == "UÇUŞ" else ", hız uyarısı kapalı"
+        self.add_event("INFO", "APP", "TIMEOUT_MODE",
+                       f"{self.mode()}: zaman aşımı {duration(self.stale_s())}{rate}")
 
     def _link(self, color, text):
         set_label(self.link_label, text, f"color: white; background: {color}; padding: 6px; "
