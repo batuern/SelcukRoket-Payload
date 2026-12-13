@@ -17,7 +17,7 @@ try:
 
     from common.protocol import packet as proto
     from ground_station.gui import gcs_app
-    from ground_station.gui.gcs_app import GREEN, NO_DATA, RED, YELLOW
+    from ground_station.gui.gcs_app import GREEN, NO_DATA, ORANGE, RED, YELLOW
     app = QApplication.instance() or QApplication([])
     MISSING = ""
 except ImportError as e:          # PySide6/pyserial kurulu değil
@@ -28,7 +28,7 @@ pytestmark = pytest.mark.skipif(bool(MISSING), reason=f"eksik: {MISSING}")
 
 def telem(seq, state=4, t_ms=None, **kw):
     base = dict(lat=38.0, lon=32.5, alt_m=450.0, acc_g=(0, 0, 1), gyro_dps=(0, 0, 0),
-                rpy_deg=(1.5, -2.0, 120.0), lidar_cm=450, lz=87, batt_mv=7900, flags=1)
+                rpy_deg=(1.5, -2.0, 120.0), lidar_cm=450, lz=87, batt_mv=7900, flags=3)
     payload = proto.telemetry(state, **{**base, **kw})
     return proto.encode(proto.TYPE_TELEMETRY, seq, seq * 100 if t_ms is None else t_ms, payload)
 
@@ -130,7 +130,7 @@ def test_normal_flow_shows_all_groups_and_records(station):
 
 
 def test_lidar_dead_from_start_and_gnss_lost(station):
-    packets = [telem(i, lidar_cm=proto.INVALID_U16, flags=1 if i < 10 else 0) for i in range(100)]
+    packets = [telem(i, lidar_cm=proto.INVALID_U16, flags=3 if i < 10 else 2) for i in range(100)]
     w = station(send(packets))
     wait(5)
     assert indicator(w, "LIDAR") == "LIDAR ERROR" and indicator(w, "GNSS") == "GNSS LOST"
@@ -145,8 +145,123 @@ def test_lidar_dead_from_start_and_gnss_lost(station):
     assert "LIDAR  LIDAR_LOST  bağlandıktan beri hiç veri yok" in events(w)
 
 
+def test_lidar_lost_mid_flight_and_back(station):
+    """Senaryo 1 + 8: LiDAR uçuş ortasında kopar (0xFFFF), sonra geri gelir. OK'a dönmek için
+    veri RECOVER_S (1 sn) kesintisiz gelmeli."""
+    packets = [telem(i, lidar_cm=proto.INVALID_U16 if 10 <= i < 25 else 450) for i in range(70)]
+    w = station(send(packets))
+    wait(4, lambda: indicator(w, "LIDAR") == "LIDAR ERROR")
+    assert indicator(w, "LIDAR") == "LIDAR ERROR" and RED in w.indicators["LIDAR"].styleSheet()
+    assert value(w, "LIDAR", "lidar_distance") == NO_DATA
+    wait(6, lambda: ("INFO", "LIDAR", "LIDAR_OK") in logged(w.session.events_path))
+    log = logged(w.session.events_path)
+    assert log.count(("ERROR", "LIDAR", "LIDAR_LOST")) == 1
+    assert log.index(("ERROR", "LIDAR", "LIDAR_LOST")) < log.index(("INFO", "LIDAR", "LIDAR_OK"))
+    assert indicator(w, "LIDAR") == "LIDAR  OK" and "sn kesinti" in events(w)
+
+
+def test_comm_lost_shows_big_warning_and_last_fix_with_time(station):
+    """Senaryo 5 (Alparslan'ın notu): telsiz koparsa üstte büyük uyarı, GNSS kutusunda son
+    geçerli konum SAATİYLE kalır ve turuncu olur (konum eski). Kurtarma ekibi buraya gider."""
+    w = station(send([telem(i, lat=38.123456, lon=32.654321) for i in range(15)], hold=6))
+    wait(5, lambda: indicator(w, "COMM") == "COMM ERROR")
+    assert indicator(w, "COMM") == "COMM ERROR" and RED in w.indicators["COMM"].styleSheet()
+    assert w.link_label.text() == "BAĞLI — VERİ GELMİYOR"              # port açık, paket yok
+    fix = w.fix_label.text()
+    assert fix.startswith("38.123456, 32.654321\n") and "önce" in fix   # saat + ne kadar önce
+    assert ORANGE in w.fix_label.styleSheet()
+    assert value(w, "GNSS", "latitude") == NO_DATA                      # canlı değer gibi gösterilmez
+    assert ("ERROR", "COMM", "COMM_LOST") in logged(w.session.events_path)
+
+
+def test_lidar_out_of_range_is_yellow_not_error(station):
+    """Senaryo 2: 0xFFFE = zemin menzil dışında (yüksekte normal). Arıza değil: sarı, LIDAR_LOST yok."""
+    packets = [telem(i, lidar_cm=proto.LIDAR_OUT_OF_RANGE if i < 30 else 450) for i in range(60)]
+    w = station(send(packets))
+    wait(4, lambda: "LIDAR_OUT_OF_RANGE" in events(w))
+    wait(0.5)
+    assert indicator(w, "LIDAR") == "LIDAR OUT OF RANGE" and YELLOW in w.indicators["LIDAR"].styleSheet()
+    assert value(w, "LIDAR", "lidar_distance") == "OUT OF RANGE"
+    assert status(w, "LIDAR") == "OUT OF RANGE (arıza değil)"
+    wait(5, lambda: "LIDAR_IN_RANGE" in events(w))
+    wait(0.3)
+    assert indicator(w, "LIDAR") == "LIDAR  OK" and value(w, "LIDAR", "lidar_distance") == "4.50 m"
+    log = logged(w.session.events_path)
+    assert log.count(("INFO", "LIDAR", "LIDAR_OUT_OF_RANGE")) == 1    # her pakette tekrar yazılmaz
+    assert ("INFO", "LIDAR", "LIDAR_IN_RANGE") in log
+    assert not [e for e in log if e[1] == "LIDAR" and e[0] != "INFO"]   # LIDAR_LOST yok
+
+
+def test_lidar_out_of_range_then_broken_is_error(station):
+    """Menzil dışından sonra sensör koparsa (0xFFFF) sarı kalmamalı: LIDAR ERROR."""
+    packets = [telem(i, lidar_cm=proto.LIDAR_OUT_OF_RANGE if i < 15 else proto.INVALID_U16)
+               for i in range(70)]
+    w = station(send(packets))
+    wait(6, lambda: indicator(w, "LIDAR") == "LIDAR ERROR")
+    assert indicator(w, "LIDAR") == "LIDAR ERROR"
+    assert value(w, "LIDAR", "lidar_distance") == NO_DATA
+    assert ("ERROR", "LIDAR", "LIDAR_LOST") in logged(w.session.events_path)
+    assert "LIDAR_IN_RANGE" not in events(w)
+
+
+def test_imu_not_ok_flag_shows_imu_error_and_recovers(station):
+    """Senaryo 4: IMU_OK=0 (flags bit1). decode roll/pitch/yaw koymaz: STALE_S sonra IMU ERROR.
+    GNSS etkilenmemeli. CSV'de IMU alanları BOŞ olmalı (önceki değerle doldurulmaz)."""
+    packets = [telem(i, flags=1 if 10 <= i < 25 else 3) for i in range(70)]
+    w = station(send(packets))
+    wait(4, lambda: indicator(w, "IMU") == "IMU ERROR")
+    assert indicator(w, "IMU") == "IMU ERROR" and indicator(w, "GNSS") == "GNSS  OK"
+    assert value(w, "IMU", "roll") == NO_DATA and value(w, "IMU", "yaw") == NO_DATA
+    wait(6, lambda: ("INFO", "IMU", "IMU_OK") in logged(w.session.events_path))
+    assert indicator(w, "IMU") == "IMU  OK" and value(w, "IMU", "yaw") == "+120.0°"
+    log = logged(w.session.events_path)
+    assert log.count(("ERROR", "IMU", "IMU_ERROR")) == 1
+    assert log.index(("ERROR", "IMU", "IMU_ERROR")) < log.index(("INFO", "IMU", "IMU_OK"))
+
+    session = w.session
+    w.toggle_connection()
+    with open(session.telemetry_path, encoding="utf-8", newline="") as f:
+        bad = [r for r in csv.DictReader(f) if r["imu_status"] == "ERROR"]
+    assert len(bad) == 15 and all(r["roll"] == r["yaw"] == "" for r in bad)
+
+
+def test_landing_zone_packet_shown_logged_and_not_counted_in_rate(station):
+    """0x04 LANDING_ZONE (1 Hz): koordinat ekranda ve CSV'de (kendi satırında). Hz sadece
+    TELEMETRY'yi sayar. Paket 3 sn gelmezse koordinat NO DATA, yaşı kırmızı."""
+    def lz(seq):
+        payload = proto.landing_zone("E", 38.0011, 32.5022, 80, 1)
+        return proto.encode(proto.TYPE_LANDING_ZONE, seq, seq * 100, payload)
+
+    packets, seq = [], 0
+    for i in range(80):                         # 8 sn, 10 Hz. LZ ilk 3 sn'de saniyede bir
+        raw = telem(seq)
+        seq += 1
+        if i % 10 == 0 and i < 30:
+            raw += lz(seq)                      # aynı anda gelir: TELEMETRY aralığını bozmasın
+            seq += 1
+        packets.append(raw)
+    w = station(send(packets))
+    wait(2.5)
+    assert (w.lz_lat_label.text(), w.lz_lon_label.text()) == ("38.001100", "32.502200")
+    assert w.lz_age_label.text().startswith("Bölge E, ")
+    assert 8 <= int(w.rate_label.text().split()[0]) <= 11   # LZ ile şişmiyor (~10 Hz)
+    wait(4)                                     # son LZ ~2 sn'de geldi: şimdi 3 sn'den eski
+    assert w.lz_lat_label.text() == NO_DATA and RED in w.lz_age_label.styleSheet()
+    assert w.reader.lost == 0                   # LZ'nin seq'i de sayılıyor, kayıp sanılmıyor
+
+    session = w.session
+    w.toggle_connection()
+    with open(session.telemetry_path, encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    lz_rows = [r for r in rows if r["type"] == "LANDING_ZONE"]
+    assert len(lz_rows) == 3
+    assert all(r["lz_latitude"] == "38.0011" and r["lz_longitude"] == "32.5022"
+               and r["landing_zone"] == "E" and r["latitude"] == "" for r in lz_rows)
+    assert all(r["lz_latitude"] == "" for r in rows if r["type"] == "TELEMETRY")   # kopyalanmaz
+
+
 def test_gnss_lost_and_back_logs_both_transitions(station):
-    packets = [telem(i, flags=0 if 10 <= i < 25 else 1) for i in range(70)]
+    packets = [telem(i, flags=2 if 10 <= i < 25 else 3) for i in range(70)]
     w = station(send(packets))
     wait(6, lambda: ("INFO", "GNSS", "GNSS_OK") in logged(w.session.events_path))
     log = logged(w.session.events_path)
@@ -221,6 +336,18 @@ def test_low_rate_is_logged_as_comm_latency(station):
     assert "COMM_LOST" not in events(w)
 
 
+def test_disconnect_at_low_rate_does_not_log_fake_losses(station):
+    """Kes'e basınca okuma thread'i beklenirken veri gelmez. 3 Hz'te bu sahte COMM_LOST,
+    LIDAR_LOST... yazdırıyordu (simülatörle görüldü). Kapanışta sadece SESSION_END olmalı."""
+    w = station(send([telem(i) for i in range(40)], period=1 / 3))
+    wait(4)
+    session = w.session
+    w.toggle_connection()
+    log = logged(session.events_path)
+    assert log[-1] == ("INFO", "APP", "SESSION_END")
+    assert not [e for e in log if e[0] == "ERROR"]
+
+
 def test_very_slow_data_does_not_flood_the_log(station):
     """1 Hz: her paket 500 ms taze, 500 ms bayat. Gösterge yanıp sönmemeli, log dolmamalı."""
     w = station(send([telem(i) for i in range(8)], period=1.0))
@@ -230,16 +357,20 @@ def test_very_slow_data_does_not_flood_the_log(station):
     assert indicator(w, "COMM") == "COMM ERROR"
 
 
-def test_fields_not_in_protocol_yet_are_shown_when_they_arrive(station):
-    """flatness/slope/obstacle/zone/status protokole eklenince decode.py bu anahtarlarla üretecek.
-    Arayüz hazır mı? (Paket TCP'den değil doğrudan verilir.)"""
+def test_v03_fields_are_shown_with_units_and_colors(station):
+    """v0.3 alanları decode.py'nin ürettiği tiplerle: flatness %, slope derece, obstacle YES/NO.
+    (Paket TCP'den değil doğrudan verilir.)"""
     w = station(lambda conn: time.sleep(5))
     wait(0.5)
-    data = {"seq": 1, "state": "DESCENT", "lidar_distance": 3.5, "flatness": 0.93, "slope": 4.2,
-            "obstacle": "YOK", "landing_zone": "B2", "landing_score": 72, "landing_status": "RISKY"}
+    data = {"seq": 1, "state": "DESCENT", "lidar_distance": 3.5, "flatness": 93, "slope": 4.25,
+            "obstacle": "NO", "landing_zone": "E", "landing_score": 72, "landing_status": "RISKY"}
     w.on_packet(data)
     assert (value(w, "LIDAR", "flatness"), value(w, "LIDAR", "slope"), value(w, "LIDAR", "obstacle"),
-            value(w, "LANDING", "landing_zone")) == ("0.93", "4.2", "YOK", "B2")
+            value(w, "LANDING", "landing_zone")) == ("93 %", "4.2°", "NO", "E")
+    obstacle = w.panels["LIDAR"].labels["obstacle"][0]
+    assert RED not in obstacle.styleSheet()                     # engel yok: düz yazı
+    w.on_packet({**data, "obstacle": "YES"})
+    assert obstacle.text() == "YES" and RED in obstacle.styleSheet()
     label = w.panels["LANDING"].labels["landing_status"][0]
     for status_text, color in [("RISKY", YELLOW), ("UNSAFE", RED), ("SAFE", GREEN)]:
         w.on_packet({**data, "landing_status": status_text})

@@ -29,11 +29,13 @@ CSV_COLUMNS = [
     # --- plandaki kolonlar (docs: "Log formatları"). Protokolde olmayan alan BOŞ kalır.
     "latitude", "longitude", "altitude",
     "roll", "pitch", "yaw",
-    "lidar_distance", "flatness", "slope", "obstacle",   # flatness/slope/obstacle v0.1'de yok
-    "landing_zone", "landing_score", "landing_status",   # zone/status v0.1'de yok
+    "lidar_distance", "flatness", "slope", "obstacle",
+    "landing_zone", "landing_score", "landing_status",
     "lidar_status", "imu_status", "gnss_status", "comm_status",   # bu paketteki durum: OK / ERROR
     # --- analiz için ek kolonlar
     "gcs_t_s",       # oturum başından beri saniye
+    "type",          # TELEMETRY (10 Hz) ya da LANDING_ZONE (1 Hz, kendi satırı: koordinat kopyalanmaz)
+    "lz_latitude", "lz_longitude",   # seçilen iniş bölgesinin koordinatı (sadece LANDING_ZONE satırında)
     "seq",           # görev yükü paket sıra numarası (kayıp paket buradan bulunur)
     "payload_ms",    # görev yükü saati (ms)
     "state",         # uçuş durumu (IDLE ... LANDED)

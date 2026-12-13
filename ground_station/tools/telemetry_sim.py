@@ -10,7 +10,9 @@ Uçuş (10 Hz'de): 0-2 sn IDLE, 2-4 ARMED, 4-9 ASCENT, 9-10 APOGEE, sonra DESCEN
 İniş skoru sadece DESCENT ve LANDED'da üretilir.
 
 --hatali senaryoları:
+    6-9 sn    LiDAR menzil dışı (0xFFFE, yüksekte normal: arıza değil)
     12-15 sn  LiDAR verisi yok (0xFFFF)
+    16-18 sn  IMU hatası (IMU_OK=0)
     20-23 sn  GNSS kaybı (GNSS_OK=0, konum eski değerde kalır)
     26-28 sn  iniş skoru düşer
     30-33 sn  tam sessizlik
@@ -70,20 +72,33 @@ def steps(hatali, rng=random):
             lon += rng.uniform(-2e-6, 5e-6)
         height = alt - GROUND_M
         lidar = min(65000, max(0, round((height + rng.gauss(0, 0.3)) * 100)))
+        if hatali and 60 <= i < 90:
+            lidar = proto.LIDAR_OUT_OF_RANGE
         if hatali and 120 <= i < 150:
             lidar = proto.INVALID_U16
+        imu_ok = not (hatali and 160 <= i < 180)
         score = proto.INVALID_U8
         if state in (DESCENT, LANDED):
             score = round(min(100, max(0, 88 + rng.gauss(0, 3))))
             if hatali and 260 <= i < 280:
                 score = round(70 - (i - 260) * 2)
+        landing = score != proto.INVALID_U8
+        status = 0 if not landing else 1 if score >= 75 else 2 if score >= 40 else 3
+        flags = ((proto.FLAG_GNSS_OK if gnss_ok else 0) | (proto.FLAG_IMU_OK if imu_ok else 0)
+                 | (status << proto.LZ_STATUS_SHIFT))
+        zone, flatness, slope, obstacle = ((ord("E"), round(min(100, score + 4)), 4.0, 0) if landing
+                                           else (0, proto.INVALID_U8, None, proto.INVALID_U8))
         telemetry = frame_bytes(proto.TYPE_TELEMETRY, proto.telemetry(
             state, lat, lon, alt, (rng.gauss(0, .02), rng.gauss(0, .02), 1.0),
             (rng.gauss(0, 1), rng.gauss(0, 1), 0), (rng.gauss(0, 3), rng.gauss(0, 3), 120.0),
-            lidar, score, round(8200 - i), 0x01 if gnss_ok else 0))
+            lidar, score, round(8200 - i), flags,
+            lz_zone=zone, flatness=flatness, slope_deg=slope, obstacle=obstacle))
         out.append(telemetry)
         if i % 10 == 0:                                       # 1 Hz
             out.append(frame_bytes(proto.TYPE_HEARTBEAT, struct.pack("<BH", state, 0)))
+            if landing:                                       # 1 Hz LANDING_ZONE (v0.3)
+                out.append(frame_bytes(proto.TYPE_LANDING_ZONE,
+                                       proto.landing_zone("E", lat, lon, score, status)))
 
         if hatali and i and i % 60 == 0:                      # bozuk veri
             kind = i // 60 % 3
