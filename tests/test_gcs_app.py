@@ -230,16 +230,20 @@ def test_very_slow_data_does_not_flood_the_log(station):
     assert indicator(w, "COMM") == "COMM ERROR"
 
 
-def test_fields_not_in_protocol_yet_are_shown_when_they_arrive(station):
-    """flatness/slope/obstacle/zone/status protokole eklenince decode.py bu anahtarlarla üretecek.
-    Arayüz hazır mı? (Paket TCP'den değil doğrudan verilir.)"""
+def test_v03_fields_are_shown_with_units_and_colors(station):
+    """v0.3 alanları decode.py'nin ürettiği tiplerle: flatness %, slope derece, obstacle YES/NO.
+    (Paket TCP'den değil doğrudan verilir.)"""
     w = station(lambda conn: time.sleep(5))
     wait(0.5)
-    data = {"seq": 1, "state": "DESCENT", "lidar_distance": 3.5, "flatness": 0.93, "slope": 4.2,
-            "obstacle": "YOK", "landing_zone": "B2", "landing_score": 72, "landing_status": "RISKY"}
+    data = {"seq": 1, "state": "DESCENT", "lidar_distance": 3.5, "flatness": 93, "slope": 4.25,
+            "obstacle": "NO", "landing_zone": "E", "landing_score": 72, "landing_status": "RISKY"}
     w.on_packet(data)
     assert (value(w, "LIDAR", "flatness"), value(w, "LIDAR", "slope"), value(w, "LIDAR", "obstacle"),
-            value(w, "LANDING", "landing_zone")) == ("0.93", "4.2", "YOK", "B2")
+            value(w, "LANDING", "landing_zone")) == ("93 %", "4.2°", "NO", "E")
+    obstacle = w.panels["LIDAR"].labels["obstacle"][0]
+    assert RED not in obstacle.styleSheet()                     # engel yok: düz yazı
+    w.on_packet({**data, "obstacle": "YES"})
+    assert obstacle.text() == "YES" and RED in obstacle.styleSheet()
     label = w.panels["LANDING"].labels["landing_status"][0]
     for status_text, color in [("RISKY", YELLOW), ("UNSAFE", RED), ("SAFE", GREEN)]:
         w.on_packet({**data, "landing_status": status_text})

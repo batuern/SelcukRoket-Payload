@@ -56,15 +56,13 @@ NO_DATA_STYLE = VALUE_STYLE + f"color: {GREY};"
 LANDING_COLORS = {"SAFE": (GREEN, "white"), "RISKY": (YELLOW, "black"), "UNSAFE": (RED, "white")}
 
 # Ekrandaki gruplar: (anahtar, etiket, format). Anahtarlar decode.py'nin ürettikleriyle aynı.
-# flatness, slope, obstacle, landing_zone, landing_status protokol v0.1'de yok: gelene kadar NO DATA.
-# Tipleri henüz belli olmadığı için "{}" (olduğu gibi) yazılır.
 GROUPS = {
     "GNSS": [("latitude", "Latitude", "{:.6f}"), ("longitude", "Longitude", "{:.6f}"),
              ("altitude", "Altitude", "{:.1f} m")],
     "IMU": [("roll", "Roll", "{:+.1f}°"), ("pitch", "Pitch", "{:+.1f}°"),
             ("yaw", "Yaw", "{:+.1f}°")],
-    "LIDAR": [("lidar_distance", "Distance", "{:.2f} m"), ("flatness", "Flatness", "{}"),
-              ("slope", "Slope", "{}"), ("obstacle", "Obstacle", "{}")],
+    "LIDAR": [("lidar_distance", "Distance", "{:.2f} m"), ("flatness", "Flatness", "{:.0f} %"),
+              ("slope", "Slope", "{:.1f}°"), ("obstacle", "Obstacle", "{}")],
     "LANDING": [("landing_zone", "Zone", "{}"), ("landing_score", "Score", "{:.0f} / 100"),
                 ("landing_status", "Status", "{}")],
     "SYSTEM": [("state", "Uçuş durumu", "{}"), ("batt_v", "Batarya", "{:.2f} V")],
@@ -106,6 +104,13 @@ def landing_style(status):
         return ""
     color, fg = LANDING_COLORS[status]
     return f"color: {fg}; background: {color}; padding: 2px 8px;"
+
+
+def obstacle_style(value):
+    """Engel varsa (YES) kırmızı zemin, yoksa düz yazı."""
+    if value == "YES":
+        return f"color: white; background: {RED}; padding: 2px 8px;"
+    return ""
 
 
 # ---------------------------------------------------------------- okuma thread'i
@@ -382,6 +387,7 @@ class GroundStation(QMainWindow):
         # --- gruplar
         self.panels = {name: GroupPanel(TITLES[name], fields) for name, fields in GROUPS.items()}
         self.panels["LANDING"].extra_style["landing_status"] = landing_style
+        self.panels["LIDAR"].extra_style["obstacle"] = obstacle_style
         self.fix_label = self.panels["GNSS"].add_row("Son geçerli konum")
         for name in ("GNSS", "IMU", "LIDAR", "LANDING"):
             self.panels[name].add_status()
