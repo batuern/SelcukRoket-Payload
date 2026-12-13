@@ -40,3 +40,14 @@ Sentetik LiDAR verilerinin okunması, geçersiz
 Testler sentetik verilerle gerçekleştirilmiştir.
 Gerçek sensör testi, engel tespiti ve arazi
 analizi henüz gerçekleştirilmemiştir.
+## Sentetik Ölçüm Dağılımı Analizi
+
+- Ölçüm sayısı: 10
+- Ortalama: 2.1090 m
+- Standart sapma: 0.0260 m
+- Varyans: 0.000677 m²
+
+![Ölçüm Dağılımı](noise_analysis.png)
+
+Bu sonuçlar sentetik verilere aittir.
+Gerçek sensör gürültüsü henüz ölçülmemiştir.
