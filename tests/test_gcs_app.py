@@ -196,6 +196,41 @@ def test_imu_not_ok_flag_shows_imu_error_and_recovers(station):
     assert len(bad) == 15 and all(r["roll"] == r["yaw"] == "" for r in bad)
 
 
+def test_landing_zone_packet_shown_logged_and_not_counted_in_rate(station):
+    """0x04 LANDING_ZONE (1 Hz): koordinat ekranda ve CSV'de (kendi satırında). Hz sadece
+    TELEMETRY'yi sayar. Paket 3 sn gelmezse koordinat NO DATA, yaşı kırmızı."""
+    def lz(seq):
+        payload = proto.landing_zone("E", 38.0011, 32.5022, 80, 1)
+        return proto.encode(proto.TYPE_LANDING_ZONE, seq, seq * 100, payload)
+
+    packets, seq = [], 0
+    for i in range(80):                         # 8 sn, 10 Hz. LZ ilk 3 sn'de saniyede bir
+        raw = telem(seq)
+        seq += 1
+        if i % 10 == 0 and i < 30:
+            raw += lz(seq)                      # aynı anda gelir: TELEMETRY aralığını bozmasın
+            seq += 1
+        packets.append(raw)
+    w = station(send(packets))
+    wait(2.5)
+    assert (w.lz_lat_label.text(), w.lz_lon_label.text()) == ("38.001100", "32.502200")
+    assert w.lz_age_label.text().startswith("Bölge E, ")
+    assert 8 <= int(w.rate_label.text().split()[0]) <= 11   # LZ ile şişmiyor (~10 Hz)
+    wait(4)                                     # son LZ ~2 sn'de geldi: şimdi 3 sn'den eski
+    assert w.lz_lat_label.text() == NO_DATA and RED in w.lz_age_label.styleSheet()
+    assert w.reader.lost == 0                   # LZ'nin seq'i de sayılıyor, kayıp sanılmıyor
+
+    session = w.session
+    w.toggle_connection()
+    with open(session.telemetry_path, encoding="utf-8", newline="") as f:
+        rows = list(csv.DictReader(f))
+    lz_rows = [r for r in rows if r["type"] == "LANDING_ZONE"]
+    assert len(lz_rows) == 3
+    assert all(r["lz_latitude"] == "38.0011" and r["lz_longitude"] == "32.5022"
+               and r["landing_zone"] == "E" and r["latitude"] == "" for r in lz_rows)
+    assert all(r["lz_latitude"] == "" for r in rows if r["type"] == "TELEMETRY")   # kopyalanmaz
+
+
 def test_gnss_lost_and_back_logs_both_transitions(station):
     packets = [telem(i, flags=2 if 10 <= i < 25 else 3) for i in range(70)]
     w = station(send(packets))

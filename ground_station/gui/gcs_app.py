@@ -41,6 +41,7 @@ FIRST_DATA_S = 3.0     # bağlandıktan sonra bu sürede hiç veri gelmeyen sens
 # ERROR'dan OK'a dönmek için veri bu kadar süre KESİNTİSİZ gelmeli. Yoksa 2 Hz altında her paket
 # 500 ms taze, 500 ms bayat olur: gösterge yanıp söner, event log her saniye LOST/OK ile dolar.
 RECOVER_S = 1.0
+LZ_STALE_S = 3.0       # LANDING_ZONE paketi 1 Hz gelir: bundan eskiyse koordinat NO DATA
 RECONNECT_S = 2.0      # bağlantı koparsa kaç saniyede bir yeniden denensin
 MIN_RATE_HZ = 5        # şartname 4.3.7: bilimsel veri yer istasyonuna en az 5 Hz
 LOW_RATE_GRACE_S = 2.0 # hız bu kadar süre 5 Hz altında kalırsa uyar
@@ -119,6 +120,7 @@ class SerialReader(QThread):
     çalışır. Kayıt da burada yapıldığı için arayüz yavaşlasa bile veri kaydı aksamaz.
     Arayüzle sadece sinyallerle konuşur (thread'den widget'a doğrudan dokunulmaz)."""
     packet = Signal(dict)              # geçerli TELEMETRY paketi geldi
+    landing_zone = Signal(dict)        # geçerli LANDING_ZONE paketi geldi (1 Hz)
     event = Signal(str, str, str, str) # (level, source, event, detail) -> olay listesi ve log
     link = Signal(bool)                # bağlantı açıldı / kapandı
 
@@ -187,7 +189,8 @@ class SerialReader(QThread):
                 except ValueError as e:
                     reason = str(e)
             is_telemetry = data is not None and data["type"] == "TELEMETRY"
-            self._record(timestamp, chunk.raw, data is not None, data if is_telemetry else None)
+            in_csv = data is not None and data["type"] in ("TELEMETRY", "LANDING_ZONE")
+            self._record(timestamp, chunk.raw, data is not None, data if in_csv else None)
             if data is None:
                 if count_bad:
                     self._bad(reason, chunk.raw)
@@ -266,7 +269,7 @@ class SerialReader(QThread):
         elif kind == "ACK":
             self.event.emit("INFO", "PAYLOAD", "ACK", f"{data['cmd']} {data['ack']}")
         elif kind == "LANDING_ZONE":
-            pass   # TELEMETRY zaten zone/skor/durumu taşıyor. Koordinatı gösterme/kayıt: Sümeyra (raw.log'da var)
+            self.landing_zone.emit(data)   # Hz'e sayılmaz: Hz sadece packet (TELEMETRY) sinyalinden
         elif kind != "CMD":
             self.event.emit("WARNING", "PARSER", "UNKNOWN_TYPE", f"bilinmeyen paket tipi {kind}")
 
@@ -361,6 +364,7 @@ class GroundStation(QMainWindow):
         self.low_rate_since = None      # hız 5 Hz altına ne zaman düştü
         self.low_rate_warned = False
         self.lidar_oor = False          # LiDAR menzil dışı mı (olayı sadece değişince yazmak için)
+        self.last_lz = None             # son LANDING_ZONE paketi: (sözlük, monotonic)
 
         # System göstergeleri. COMM: her TELEMETRY paketinde "seq" var, yani paket gelme zamanı.
         self.sensors = {
@@ -390,6 +394,9 @@ class GroundStation(QMainWindow):
         self.panels["LANDING"].extra_style["landing_status"] = landing_style
         self.panels["LIDAR"].extra_style["obstacle"] = obstacle_style
         self.fix_label = self.panels["GNSS"].add_row("Son geçerli konum")
+        self.lz_lat_label = self.panels["LANDING"].add_row("Zone Lat")
+        self.lz_lon_label = self.panels["LANDING"].add_row("Zone Lon")
+        self.lz_age_label = self.panels["LANDING"].add_row("Son LZ paketi")
         for name in ("GNSS", "IMU", "LIDAR", "LANDING"):
             self.panels[name].add_status()
         system = self.panels["SYSTEM"]
@@ -458,9 +465,11 @@ class GroundStation(QMainWindow):
         self.rx_times.clear()
         self.low_rate_since, self.low_rate_warned = None, False
         self.lidar_oor = False
+        self.last_lz = None
         self.add_event("INFO", "APP", "SESSION_START", self.session.dir)
         self.reader = SerialReader(port, self.baud, self.session)
         self.reader.packet.connect(self.on_packet)
+        self.reader.landing_zone.connect(self.on_landing_zone)
         self.reader.event.connect(self.add_event)
         self.reader.link.connect(self.on_link)
         self.reader.start()
@@ -507,6 +516,11 @@ class GroundStation(QMainWindow):
             self.last_fix = (data["latitude"], data["longitude"], datetime.now(), now)
         self.refresh_status()           # ekranı 200 ms beklemeden hemen güncelle
 
+    def on_landing_zone(self, data):
+        """LANDING_ZONE paketi. rx_times'a EKLENMEZ: Hz sadece TELEMETRY'yi sayar."""
+        self.last_lz = (data, time.monotonic())
+        self.refresh_status()
+
     def fresh(self, key, now):
         """Bu alana son STALE_S içinde veri geldi mi? (Bağlı değilken hiçbir alan taze değil.)"""
         t = self.seen.get(key)
@@ -541,6 +555,7 @@ class GroundStation(QMainWindow):
         if self.lidar_out_of_range(now):      # NO DATA yerine: ölçüm yok ama sensör sağlam
             set_label(self.panels["LIDAR"].labels["lidar_distance"][0], "OUT OF RANGE",
                       VALUE_STYLE + f"color: black; background: {YELLOW}; padding: 2px 8px;")
+        self._show_landing_zone(now)
 
         if self.last_fix is None:
             set_label(self.fix_label, NO_DATA, NO_DATA_STYLE)
@@ -562,6 +577,25 @@ class GroundStation(QMainWindow):
             age = now - self.last_packet
             text = f"{age * 1000:.0f} ms önce" if age < 10 else ago(age)
             set_label(self.age_label, text, VALUE_STYLE + (f"color: {RED};" if age > STALE_S else ""))
+
+    def _show_landing_zone(self, now):
+        """Seçilen iniş bölgesinin koordinatı (1 Hz). LZ_STALE_S'den eskiyse koordinat NO DATA,
+        paketin yaşı kırmızı yazılmaya devam eder (ne zamandır gelmediği görülsün)."""
+        if self.reader is None or self.last_lz is None:
+            for label in (self.lz_lat_label, self.lz_lon_label, self.lz_age_label):
+                set_label(label, NO_DATA, NO_DATA_STYLE)
+            return
+        lz, t = self.last_lz
+        age = now - t
+        fresh = age <= LZ_STALE_S and "lz_latitude" in lz   # koordinat geçersizse decode koymaz
+        for label, key in ((self.lz_lat_label, "lz_latitude"), (self.lz_lon_label, "lz_longitude")):
+            if fresh:
+                set_label(label, f"{lz[key]:.6f}", VALUE_STYLE)
+            else:
+                set_label(label, NO_DATA, NO_DATA_STYLE)
+        zone = f"Bölge {lz['landing_zone']}, " if "landing_zone" in lz else ""
+        set_label(self.lz_age_label, zone + ago(age),
+                  "font-size: 15px; font-weight: bold;" + ("" if age <= LZ_STALE_S else f"color: {RED};"))
 
     def _evaluate(self, sensor, now):
         """Dönüş: (ok, ekran metni). ok=None: henüz karar yok (gri)."""
