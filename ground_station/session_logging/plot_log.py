@@ -19,7 +19,9 @@ def column(rows, name):
 
 path = sys.argv[1]
 with open(path, encoding="utf-8") as f:
-    rows = list(csv.DictReader(f))
+    # Sadece TELEMETRY satırları: LANDING_ZONE satırlarında irtifa boş, çizgi her saniye kopardı.
+    # "type" kolonu olmayan eski log'larda bütün satırlar TELEMETRY.
+    rows = [r for r in csv.DictReader(f) if r.get("type", "TELEMETRY") == "TELEMETRY"]
 t = column(rows, "gcs_t_s")
 
 fig, (ax1, ax2) = plt.subplots(2, 1, sharex=True, figsize=(9, 6))
