@@ -1,5 +1,7 @@
 # Payload ↔ Yer İstasyonu Paket Protokolü (v0.3 TASLAK)
 
+> **Kapsam (2026-12-14):** Bu belge **dahili / simülatör çerçevesidir** (STM32 içi ve GCS simülatörü, UART 115200). Gerçek yer hattı Aviyonik'in LoRa paketidir: **SF7, 37 bayt, 10 Hz** (20 bayt ortak + 17 bayt bilimsel veri). O paketin bayt yerleşimi Aviyonik'ten (Ali) gelince ayrı bir "radyo paketi" belgesi yazılacak, GCS decoder'ı da (`ground_station/telemetry/`) ona uyarlanacak. Alan anlamları (IMU_OK, LZ_STATUS, LZ_ZONE, Flatness, Slope, Obstacle) iki biçimde de aynı kalır.
+
 > **Durum:** Taslak. Aşağıdaki değerler (baud, Hz, alan listesi) başlangıç önerisidir; ekip onayından sonra `v1.0` olarak işaretlenir. Değişiklik PR ile yapılır ve `Versiyon geçmişi`ne yazılır.
 
 ## Özet
@@ -94,6 +96,7 @@ python -I common/protocol/packet.py
 
 ## Açık sorular (ekip onayı bekliyor)
 
+- [ ] **Fiziksel Arm anahtarı (RBF) var** (Aviyonik arayüz kararları). `CMD ARM/DISARM` yer komutu gerekli mi? Uzaktan arm güvenlik riski olabilir. ARMED durumu RBF GPIO'sundan okunmalı, CMD yalnızca RESET_COUNTERS kalabilir.
 - [ ] Baud 115200 yeterli mi, radyo modülünün hızı kısıtlıyor mu?
 - [ ] Alan listesi: Elif ve Halime (LiDAR/navigation) eksik/fazla alan var mı kontrol etsin.
 - [ ] TEKNOFEST şartnamesi zorunlu bir telemetri formatı veya hızı veriyor mu? Veriyorsa bu belge ona uyarlanır.
