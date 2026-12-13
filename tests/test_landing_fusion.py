@@ -75,10 +75,24 @@ def test_missing_zone_offset_uses_payload_position():
     assert (r.latitude, r.longitude) == (LAT, LON) and r.coordinate_source == "payload"
 
 
-def test_all_unsafe():
+def test_all_unsafe_sends_least_risky_zone():
+    """Güvenli bölge yoksa bile en az riskli gözlenmiş bölge UNSAFE etiketiyle, koordinatıyla gelir."""
     r = LandingDecider().decide([ZONES[1]], nav())
+    assert r.status == NO_SAFE_ZONE and r.zone == "B" and r.label == c.UNSAFE
+    assert r.latitude is not None and r.ranking == [("B", 0.0, c.UNSAFE)]
+
+
+def test_least_risky_prefers_zone_without_obstacle():
+    rock = TerrainResult("A", 0.95, True, 2.0, "HIGH", 95.0, east_m=0, north_m=0)    # engel
+    steep = TerrainResult("B", 0.90, False, 14.0, "HIGH", 95.0, east_m=6, north_m=0)  # dik
+    r = LandingDecider().decide([rock, steep], nav())
+    assert r.status == NO_SAFE_ZONE and r.zone == "B"
+
+
+def test_no_observed_zone_sends_nothing():
+    r = LandingDecider().decide([TerrainResult("A")], nav())
     assert r.status == NO_SAFE_ZONE and r.zone is None
-    assert r.ranking == [("B", 0.0, c.UNSAFE)]
+    assert r.to_packet_fields()["lz_zone"] == 0
 
 
 def test_packet_fields():
@@ -93,6 +107,7 @@ def test_packet_fields_for_each_status():
     assert ok.gcs_fields() == {"landing_score": 90, "landing_status": "SAFE", "landing_zone": "A"}
     none = LandingDecider().decide([ZONES[1]], nav())
     assert none.to_packet_fields()["lz_score"] == 0
-    assert none.gcs_fields() == {"landing_score": 0, "landing_status": "UNSAFE"}
+    assert none.gcs_fields() == {"landing_score": 0, "landing_status": "UNSAFE", "landing_zone": "B"}
+    assert none.to_packet_fields()["lz_lat_e7"] is not None
     susp = LandingDecider().decide(ZONES, nav(roll=40))
     assert susp.to_packet_fields()["lz_score"] == 0xFF and susp.gcs_fields() == {}

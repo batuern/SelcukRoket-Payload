@@ -33,7 +33,7 @@ from navigation.landing_zone.terrain import TerrainResult
 
 LIDAR_MIN_M = 0.1
 LIDAR_MAX_M = 12.0          # TFmini Plus. LIDAR-Lite v3HP için 40.
-MAX_TILT_DEG = 20.0
+MAX_TILT_DEG = 20.0   # tek ölçüm eleme eşiği; karar askıya alma eşiği fusion.py'de 25° (bilerek farklı)
 ROUGHNESS_ZERO_M = 0.20     # Flatness 0 olduğu pürüzlülük
 OBSTACLE_M = 0.30
 FINE_RANGE_M = 15.0         # düzlük / engel sadece bu mesafeden yakın ölçümlerle (uzakta gürültü + açı hatası büyük)
