@@ -12,7 +12,8 @@ pip install -r ground_station/requirements.txt
 
 python -m ground_station.tools.telemetry_sim --hatali     # 1. terminal: sahte görev yükü
 python -m ground_station.gui.gcs_app                      # 2. terminal: Ground Station -> "Bağlan"
-python -m ground_station.tools.telemetry_sim --hz 3       # düşük hız denemesi (COMM_LATENCY)
+python -m ground_station.tools.telemetry_sim --hz 3       # uçuşta düşük hız denemesi (COMM_LATENCY)
+python -m ground_station.tools.telemetry_sim --inis-hizi 40   # kısa deneme (15 m/s'de iniş ~8 dk)
 python -m ground_station.gui.gcs_app --port COM3          # gerçek cihaz
 
 python -m pytest tests                                    # testler (pip install pytest)
@@ -33,7 +34,7 @@ python -m ground_station.session_logging.plot_log logs/<oturum>/telemetry_<oturu
 | `session_logging/session_log.py` | Oturum kaydı |
 | `session_logging/plot_log.py` | Uçuş sonrası grafik |
 | `gui/gcs_app.py` | PySide6 arayüzü |
-| `tools/telemetry_sim.py` | Protokol formatında paket üreten simülatör |
+| `tools/telemetry_sim.py` | Protokol formatında paket üreten simülatör. Rampada 0.5 Hz, uçuşta 5 Hz, apogee 7000 m, 2 sn serbest düşüş, 15 m/s iniş. Senaryolar dosyanın başında |
 
 ## Ekran
 

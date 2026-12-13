@@ -12,7 +12,9 @@
 - **Otomatik testler:** `python -m pytest tests` → **112 test geçti** (A5 sonrası). Her senaryonun testi tabloda yazıyor (`tests/test_gcs_app.py`).
 - **Not (A5, 13 Ara):** 1–8. satırlardaki uçtan uca gözlemler tek eşikle (0,5 sn) alındı. A5'ten sonra eşik moda göre: uçuşta 0,6 sn, rampada 5 sn. Uçtan uca çalıştırma yeni eşikle ve yeni simülatörle (A6) tekrarlanacak. Otomatik testler yeni eşikle geçiyor.
 
-`--hatali` zaman çizelgesi (bağlantıdan itibaren): 6–9 sn LiDAR menzil dışı, 12–15 sn LiDAR yok, 16–18 sn IMU_OK=0, 20–23 sn GNSS_OK=0, 30–33 sn tam sessizlik, her 6 sn'de bozuk veri.
+1–8. satırlardaki gözlemlerde kullanılan eski `--hatali` zaman çizelgesi (10 Hz, bağlantıdan itibaren): 6–9 sn LiDAR menzil dışı, 12–15 sn LiDAR yok, 16–18 sn IMU_OK=0, 20–23 sn GNSS_OK=0, 30–33 sn tam sessizlik, her 6 sn'de bozuk veri.
+
+**A6 sonrası simülatör (13 Ara):** rampada 0.5 Hz, uçuşta 5 Hz, apogee 7000 m, LiDAR 200 m üstünde menzil dışı. `--hatali`: rampada 10 sn sessizlik, kalkıştan sonra K+10 LiDAR arızası, K+16 IMU, K+20 GNSS, K+26 3 sn sessizlik, K+37 5 paket kaybı. Yeni simülatörle 85 sn uçtan uca çalıştırma yapıldı (offscreen, ekran görüntüsü yok). Bütün olaylar beklendiği gibi yazıldı: rampada `COMM_LOST` 5 sn sonra "(RAMPA)" notuyla, uçuşta 600 ms ile.
 
 ## Sonuçlar
 
@@ -44,6 +46,7 @@ Normal iniş ekranı (5 grubun hepsi dolu, LZ koordinatı): [07](img/07_inis_nor
 1. **Düzeltildi: "Kes"e basınca sahte kayıp olayları.** Düşük hızda (3 Hz) "Kes"e basınca event log'a `SESSION_END`'den hemen önce sahte `COMM_LOST`, `LIDAR_LOST`, `IMU_ERROR` ve `GNSS_LOST` yazılıyordu. Sebep: okuma thread'i beklenirken durum kontrolü çalışmaya devam ediyordu. Düzeltme: kapanış sırasında zamanlayıcı durduruluyor. Test: `test_disconnect_at_low_rate_does_not_log_fake_losses`. Test, düzeltme olmadan kalıyor, düzeltmeyle geçiyor.
 2. **Bilinen sınırlama: arayüz takılırsa sahte COMM_LOST.** Paketin geliş zamanı arayüz thread'inde alınıyor. Ekran görüntüsü alınırken arayüz kısa süre durdu ve 3 Hz'te bir kez 0,6 sn'lik `COMM_LOST`/`COMM_OK` çifti yazıldı. Ekran görüntüsü almadan tekrarlanınca 15 sn boyunca hiç görülmedi. Pay paketler arası süreye bağlı: o sırada eşik 0,5 sn'ydi, 10 Hz'te büyük (100 ms'ye karşı 500 ms), 3 Hz'te küçük (333 ms'ye karşı 500 ms). Uçuşta 5 Hz ve 0,6 sn eşikle 200 ms'ye karşı 600 ms. Önerilen iyileştirme: geliş zamanını okuma thread'inde damgalamak. Yapılmadı, takipte.
 3. **Bilinen sınırlama (A5): rampada kopma + kalkış.** Mod, son gelen uçuş durumundan seçiliyor. Bağlantı rampada koparsa ve roket o sırada kalkarsa, GCS kalkışı göremez. Veri dönene kadar 5 sn'lik rampa eşiğinde kalır, yani uçuşun ilk saniyelerinde ERROR en fazla 5 sn geç görünür. Veri dönünce ilk pakette UÇUŞ'a geçer.
+4. **Açık (A6 uçtan uca): tam 5 Hz'te "DÜŞÜK HIZ" yanıp sönüyor.** Telsiz uçuşta tam 5 Hz gönderiyor, şartname sınırı da 5 Hz: hiç pay yok. 1 sn'lik pencerede geliş zamanı oynadıkça bazen 4 paket sayılıyor. Uçuşun ~%15'inde üst çubuk turuncu "DÜŞÜK HIZ" gösterdi. `COMM_LATENCY` olayı **yazılmadı** (2 sn bekleme süresi engelledi). Çözüm önerisi Sümeyra'da, ayrıca Batuhan'a: telsiz payı.
 
 ## Açık soru (Batuhan)
 
