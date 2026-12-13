@@ -14,7 +14,7 @@ BLUE, ORANGE, GREEN, RED, GREY = "#2a6fdb", "#e8833a", "#2e9d5b", "#d1453b", "#8
 
 def plot_all(table, keep, out):
     lidars = list(dict.fromkeys(k[0] for k in table))
-    colors = [BLUE, ORANGE, GREEN, "#7b4fc9"]
+    colors = [BLUE, ORANGE, GREEN, "#7b4fc9", "#c94f7c", "#4fa3c9"]
     scen = list(dict.fromkeys(k[1] for k in table))
 
     # 1) Yanlış seçim + karar oranı

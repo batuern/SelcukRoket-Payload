@@ -2,10 +2,11 @@
 
 Simüle edilenler:
 - Arazi: eğimli düzlem + pürüzlülük (çimen/toprak) + taşlar / çalılar (engeller)
-- Paraşütle iniş: 40 m'den sabit hızla (5-9 m/s), rüzgârla yatay sürüklenme
+- Paraşütle iniş: sabit hızla, varsayılan 12 m/s (şartname 4.2.8: görev yükü 9-20 m/s),
+  rüzgârla yatay sürüklenme
 - Sarkaç salınımı: iki eksende, farklı frekans ve genlikte
 - IMU: gerçek dönüşten üretilen ivme/jiro + gürültü + bias -> complementary filtre
-- LiDAR: tek noktalı, menzil sınırlı (12 m / 40 m), ±%1 / 3 cm gürültü, rastgele kopma
+- LiDAR: tek noktalı, menzil sınırlı (12 / 40 / 200 m), mesafeyle artan gürültü, rastgele kopma
 - GNSS: 1 Hz, 2.5 m CEP gürültü (yavaş değişen bias + beyaz gürültü)
 
 Gerçek açılar değil, FİLTREDEN çıkan açılar kullanılır: hatalar zincir boyunca birikir.
@@ -60,7 +61,7 @@ class Terrain:
 @dataclass
 class Config:
     start_alt_m: float = 60.0
-    descent_mps: float = 6.5
+    descent_mps: float = 12.0        # şartname 4.2.8: görev yükü iniş hızı 9-20 m/s
     wind_mps: tuple = (1.5, 0.8)
     swing_deg: tuple = (12.0, 9.0)     # roll, pitch genliği
     swing_hz: tuple = (0.55, 0.42)

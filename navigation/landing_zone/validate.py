@@ -23,8 +23,17 @@ SCENARIOS = {
     "Taşlı (0.5 m taşlar)": dict(slope=2, rough=0.02, rocks=3),
     "Pürüzlü tarla (8 cm)": dict(slope=2, rough=0.08, rocks=0),
 }
-LIDARS = {"TFmini Plus (12 m)": 12.0, "LIDAR-Lite v3HP (40 m)": 40.0}
-IMUS = {"MPU6050 (manyetometresiz)": False, "Manyetometreli IMU": True}
+# (menzil m, 1σ gürültü m). SF30/D: takımın COTS listesindeki LiDAR (Notion, 10 Ara);
+# ±5 cm doğruluk (< 500 ölçüm/s) -> 1σ ~ 3 cm alındı.
+LIDARS = {"TFmini Plus (12 m)": (12.0, 0.03), "LIDAR-Lite v3HP (40 m)": (40.0, 0.03),
+          "LightWare SF30/D (200 m)": (200.0, 0.03)}
+# LSM6DSOX (takımın ana kartı) ve MPU6050: ikisinde de manyetometre yok.
+IMUS = {"LSM6DSOX/MPU6050 (manyetometresiz)": False, "Manyetometreli IMU": True}
+# Şartname 4.2.8: görev yükü iniş hızı 9-20 m/s
+DESCENT_MPS = (9.0, 20.0)
+# LiDAR'ın açılacağı irtifa: menzilden yüksek açmak anlamsız, 150 m üstü kararı uzatmaz
+def start_alt(lidar_m):
+    return max(60.0, min(lidar_m, 150.0))
 CONFIGS = {f"{ln} + {im}": (lm, mag) for im, mag in IMUS.items() for ln, lm in LIDARS.items()}
 
 
@@ -38,9 +47,11 @@ def make(scn, seed, land_guess):
     return Terrain(scn["slope"] * math.cos(ang), scn["slope"] * math.sin(ang), scn["rough"], rocks, seed)
 
 
-def one(scn, lidar_m, seed, use_mag=False):
+def one(scn, lidar, seed, use_mag=False, descent=DESCENT_MPS):
+    lidar_m, noise = lidar if isinstance(lidar, tuple) else (lidar, 0.03)
     r = random.Random(seed * 7 + 1)
-    cfg = Config(lidar_max_m=lidar_m, seed=seed, use_mag=use_mag, descent_mps=r.uniform(5.0, 8.0),
+    cfg = Config(lidar_max_m=lidar_m, lidar_noise_m=noise, start_alt_m=start_alt(lidar_m),
+                 seed=seed, use_mag=use_mag, descent_mps=r.uniform(*descent),
                  wind_mps=(r.uniform(-3, 3), r.uniform(-3, 3)),
                  swing_deg=(r.uniform(5, 15), r.uniform(5, 15)),
                  swing_hz=(r.uniform(0.4, 0.7), r.uniform(0.35, 0.6)))

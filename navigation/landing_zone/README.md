@@ -87,18 +87,39 @@ python -m navigation.landing_zone.pipeline_demo       # IMU + GNSS + bölgeler, 
 |---|---|---|
 | `OK` | IMU güvenilir, en az bir bölge UNSAFE değil | bölge, skor, etiket, koordinat |
 | `SUSPENDED` | eğim > 25° ya da salınım hızı > 60 °/s ya da IMU yok | `LZ_SCORE = 0xFF`; son geçerli karar `last_valid`'de tutulur |
-| `NO_SAFE_ZONE` | tüm bölgeler UNSAFE | `LZ_SCORE = 0xFF` |
+| `NO_SAFE_ZONE` | tüm bölgeler UNSAFE | `LZ_SCORE = 0`, `UNSAFE`; **en az riskli gözlenmiş bölge** ve koordinatı yine gönderilir (gözlenmiş bölge yoksa bölge boş) |
 
+- En az riskli bölge: önce engel vetosu olmayan, sonra en az kriterde UNSAFE olan, sonra formül skoru en yüksek (`least_risky()`). Etiket UNSAFE kaldığı için GCS'de yanlış "SAFE" riski yok. (PR #11'de Batu ile kararlaştırıldı.)
+- Eğim eşikleri bilerek farklı: `terrain_lidar.MAX_TILT_DEG = 20°` tek tek LiDAR ölçümlerini eler, `fusion.MAX_TILT_DEG = 25°` kararın tamamını askıya alır.
 - GNSS yoksa ya da 2 s'den eskiyse bölge yine seçilir ama koordinat verilmez ve etiket en iyi ihtimalle RISKY olur.
 - Bölge koordinatı = görev yükünün GNSS konumu + Halime'nin verdiği doğu/kuzey ofseti. Ofset yoksa görev yükü konumu kullanılır ve bu not edilir.
 
-## Protokol önerisi (Batu'nun onayı gerekiyor; bu PR `common/protocol`'ü değiştirmez)
+## Protokol (v0.3, Batu #12'de uyguladı)
 
-`LandingResult.to_packet_fields()` bu alanları üretir:
+`LandingResult.to_packet_fields()` şu alanları üretir: `LZ_SCORE` (u8, karar yoksa `0xFF`), `FLAGS` bit 2–3 `LZ_STATUS`
+(0 bilinmiyor, 1 SAFE, 2 RISKY, 3 UNSAFE), `LZ_ZONE` (ASCII `'A'`–`'I'`), ve `0x04 LANDING_ZONE` paketi için bölge
+koordinatı (lat/lon × 1e7).
 
-1. **LZ_SCORE** (mevcut, u8): 0–100, karar yoksa `0xFF`.
-2. **İniş durumu:** `FLAGS` bit 2–3 = `status_code` (0 bilinmiyor, 1 SAFE, 2 RISKY, 3 UNSAFE). Paket boyu değişmez; Sümeyra'nın GCS README'sindeki önerisiyle aynı.
-3. **Seçilen bölgenin koordinatı:** yeni paket `0x04 LANDING_ZONE`, 1 Hz: `ZONE u8 (ASCII), LAT i32 (×1e7), LON i32 (×1e7), SCORE u8, STATUS u8` (LEN = 11). TELEMETRY'yi büyütmemek için ayrı paket.
+**Şartname notu (4.3.7):** bilimsel görev verisi yer istasyonuna en az **5 Hz** inmeli, yoksa görev tam başarılı olsa
+bile "kısmî" sayılır. TELEMETRY 10 Hz olduğu için skor/durum/bölge sorunsuz; `0x04 LANDING_ZONE` (koordinat) ise
+v0.3'te 1 Hz. Önerim: 5 Hz'e çıkarmak (24 B × 5 = 120 B/s).
+
+## Görev yükü üzeri kayıt (`onboard_log.py`)
+
+Şartname EK-5 madde 1.5: bilimsel veriler yer istasyonuna iletilmekle kalmayıp **görev yükü üzerinde de depolanmalı
+ve Komite'ye teslim edilmeli**; yoksa "kısmî başarı". Yer istasyonu kaydı bunun yerine geçmez. Ana kartta MicroSD var.
+
+```python
+from navigation.landing_zone.onboard_log import OnboardLogger, rate_hz
+with OnboardLogger("/media/sd/gorev_yuku") as log:      # her oturum ayrı klasör
+    log.nav(navdata)                                      # her NavData örneği
+    log.zones(t, zone_scores)                             # karar anındaki bölge analizi + skorlar
+    log.decision(result)                                  # LandingResult
+rate_hz(".../decisions.csv")                              # >= 5 Hz mi? (şartname 4.3.7)
+```
+
+`nav.csv`, `zones.csv`, `decisions.csv` yazılır; her satırda flush, 25 satırda bir fsync (güç kesintisi). SD hatası
+görev yazılımını durdurmaz, `errors` sayacına yazılır. Eksik değer boş bırakılır (0 yazılmaz).
 
 ## Simülasyonla doğrulama (`scenario.py`, `validate.py`)
 
@@ -107,26 +128,39 @@ tek noktalı LiDAR (menzil, gürültü, kopma), GNSS 2.5 m CEP, eğimli / taşl�
 `terrain_lidar.py` Halime'nin modülü gelene kadar aynı çıktıyı üreten GEÇİCİ arazi analizidir.
 
 ```bash
-python -m navigation.landing_zone.validate --runs 25 --out validation_out   # ~2.5 dk, grafikler + summary.json
+python -m navigation.landing_zone.validate --runs 40 --out validation_out   # ~5 dk, grafikler + summary.json
 ```
 
-500 inişten çıkan sonuçlar (25 koşu × 5 arazi × 2 LiDAR × 2 IMU):
+**Güncel varsayımlar (13 Ara):** iniş hızı **9–20 m/s** (şartname 4.2.8; ilk sürüm 5–8 m/s varsaymıştı),
+takımın COTS listesindeki LiDAR **LightWare SF30/D** (tek nokta, 0.2–200 m) ve ana karttaki IMU **LSM6DSOX**
+(manyetometre yok) eklendi. LiDAR'ın açıldığı irtifa = min(menzil, 150 m).
 
-| Bulgu | Sayı | Sonuç |
-|---|---|---|
-| Manyetometresiz IMU (MPU6050) ile eğim hatası | dik yamaçta ort. 6.7–8.1° | Yön (yaw) bilinmeyince nokta bulutu döner; 14° yamaçta %16–36 yanlış seçim |
-| Manyetometreli IMU ile eğim hatası | 0.6–1.1° | Dik yamaçta yanlış seçim %0 (doğru şekilde "güvenli bölge yok") |
-| Tek noktalı LiDAR'ın taşları görmesi | taşların %3–4'ü | Taşlı arazide %28–48 yanlış seçim: LiDAR ince bir çizgi tarar, çoğu taşın üstünden geçmez |
-| Görülen taşı yakalama | %67–100 | Üstünden geçtiği taşı genelde yakalıyor |
-| Değerlendirilebilen bölge | 12 m LiDAR: ~1/9, 40 m LiDAR: ~3/9 | 12 m menzilde sadece iniş noktasının altı görülüyor |
-| Ölçüm gürültüsü tabanı | ~4.5 cm | Düzlükten karesel olarak çıkarılıyor; yoksa düz zemin bile "pürüzlü" görünüyor |
+1200 iniş (40 koşu × 5 arazi × 3 LiDAR × 2 IMU), iniş hızı 9–20 m/s:
+
+| LiDAR + IMU | Düz | 7° eğim | 14° yamaç: yanlış seçim | Taşlı: yanlış seçim | Görülen bölge |
+|---|---|---|---|---|---|
+| TFmini 12 m + manyetometresiz | karar %75, eğim hatası 1.4° | karar %52, 3.5° | %10 | %38 | 0.8 / 9 |
+| SF30/D 200 m + manyetometresiz (**şu anki kart**) | %100, 3.6° | %70, **8.5°** | **%18** (eğim hatası 13.5°) | %42 | 5.0 / 9 |
+| SF30/D 200 m + manyetometreli | %100, 1.5° | %100, 1.3° | %10 | %45 | 4.9 / 9 |
+| LIDAR-Lite 40 m + manyetometreli | %100, 1.7° | %100, 1.4° | %8 | %42 | 3.0 / 9 |
+
+"Karar" = güvenli bölge seçilebilen iniş oranı. Dik yamaçta doğru davranış "güvenli bölge yok"tur; oradaki her seçim yanlıştır.
+
+| Bulgu | Sonuç |
+|---|---|
+| **SF30/D menzil sorununu çözüyor** | 12 m LiDAR gerçek iniş hızında bölgelerin ~1/9'unu görüyor, düz zeminde bile karar %75; SF30/D ~5/9 bölge, düz zeminde %100 |
+| **Uzun menzil + manyetometresiz IMU kötü bir ikili** | Yön (yaw) kayınca uzaktaki noktalar yanlış yere oturur; hata mesafeyle büyür. SF30/D + LSM6DSOX'ta 7° eğimde ort. 8.5°, 14° yamaçta 13.5° eğim hatası |
+| Manyetometre eklenince | Eğim hatası 1.3–2.0°'ye iniyor (SF30/D). Kart değişmeyecekse yön için GNSS rota açısı (SAM-M10Q, parafoil ileri süzülürken) yedek olarak kullanılabilir |
+| Tek noktalı LiDAR ve taşlar | Taşların ~%2'si ışının altına giriyor; taşlı arazide %38–45 yanlış seçim. Menzil bunu düzeltmiyor: tek ışın ince bir çizgi tarar |
+| Ölçüm gürültüsü tabanı | ~4.5 cm; düzlükten karesel olarak çıkarılıyor |
 
 Simülasyonla bulunup düzeltilen hata: hiç görülmemiş bölgeler "bilinmiyor = 50 puan" ile seçilebiliyordu
 (`test_unobserved_zone_never_selected`).
 
-**Donanım önerileri:** (1) Manyetometreli IMU (ICM-20948, BNO055, MPU9250) ya da yön için başka bir kaynak.
-(2) Taşları görebilmek için tek noktalı yerine çok noktalı / taramalı LiDAR (ör. 2B tarayıcı, ToF matris sensörü)
-veya kameranın geri gelmesi; tek noktalı LiDAR ile engel kararı güvenilir değil.
+**Donanım önerileri (öncelik sırasıyla):** (1) Manyetometre (ana karta ya da ayrı modül: ör. LIS3MDL, MMC5983MA) —
+SF30/D ile en büyük kazanç bu. (2) Taşlar için tek ışın yeterli değil: Alparslan'ın COTS notundaki "SF30/D ile iniş alanı
+algoritması onayı (D-51)" sorusuna cevabım: eğim ve düzlük için **onay**, engel (taş) tespiti için **şartlı** — ya
+taramalı/çok noktalı bir sensör ya da engel kararının "görülmedi = bilinmiyor" olarak raporlanması gerekir.
 
 ## Sümeyra'nın sorularına cevaplar (GCS README, "Ekipten beklenen cevaplar" → Elif)
 
@@ -139,17 +173,17 @@ bir kriter RISKY ise en iyi ihtimalle RISKY. Kriter eşikleri yukarıdaki tablod
 | Görev yükü durumu | LZ_SCORE | Status | Zone | GCS'de |
 |---|---|---|---|---|
 | Bölge seçildi | 0–100 | 1/2/3 | `'A'`–`'I'` | Zone A · 90 · SAFE |
-| Güvenli bölge yok | 0 | 3 UNSAFE | 0 | UNSAFE, zone yok |
+| Güvenli bölge yok | 0 | 3 UNSAFE | en az riskli bölge (yoksa 0) | Zone B · 0 · UNSAFE |
 | Karar askıda (aşırı açı, IMU yok) | `0xFF` | 0 | 0 | NO DATA |
 
 `LandingResult.gcs_fields()` bunu doğrudan `landing_score`, `landing_status`, `landing_zone` anahtarlarıyla üretir (değer yoksa anahtar yok = NO DATA).
 
 **2. Landing Zone neyi ifade edecek?**
 Bölge adı: görev yükünün altındaki 3×3 ızgarada `A`–`I` (6 m'lik hücreler, soldan sağa, kuzeyden güneye; `E` = tam altı).
-TELEMETRY'de `u8` (ASCII harf) yeterli. Seçilen bölgenin koordinatı ayrıca önerilen `0x04 LANDING_ZONE` paketinde (lat/lon × 1e7, 1 Hz);
+TELEMETRY'de `u8` (ASCII harf) yeterli. Seçilen bölgenin koordinatı ayrıca `0x04 LANDING_ZONE` paketinde (lat/lon × 1e7; v0.3'te 1 Hz, 5 Hz önerildi);
 GCS "BEST LANDING ZONE" olarak harita/koordinat gösterebilir.
 
 **3. YAW aralığı?**
 Pakete **±180°** (`[-180, 180)`) gönderilir: `navigation.imu.orientation.yaw_for_packet()`. Filtre içeride 0–360 kullanıyor ama
-`i16 × 0.01°` 0–360'ı taşıyamaz. GCS göstermek için `yaw % 360` yapabilir. Not: manyetometresiz IMU'da (MPU6050) yaw
+`i16 × 0.01°` 0–360'ı taşıyamaz. GCS göstermek için `yaw % 360` yapabilir. Not: manyetometresiz IMU'da (MPU6050, LSM6DSOX) yaw
 mutlak yön değil, başlangıca göre göreli ve kayan bir açıdır; GCS'de "yaw (göreli)" yazılması önerilir.
