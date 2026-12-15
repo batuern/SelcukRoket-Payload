@@ -88,7 +88,7 @@ Ayrı ayrı da çalıştırılabilir: `run compare KLASOR gozlem.csv`, `run coor
 | Seçilen bölgenin koordinat hatası | ≤ 8 m (bölge yarı genişliği 3 m + iki GNSS'in belirsizliği) |
 | Karar frekansı (decisions.csv) | ≥ 5 Hz (şartname 4.3.7) |
 
-Koordinat toleransı: SAM-M10Q ~2.5 m, telefon GNSS'i ~3-5 m → 3 + 5 = 8 m.
+Koordinat toleransı: MAX-M10S ~2.5 m, telefon GNSS'i ~3-5 m → 3 + 5 = 8 m.
 
 ## Sümeyra'ya teslim edilecekler ("Saha testi kayıtları ve test raporu")
 

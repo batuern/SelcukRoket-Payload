@@ -132,7 +132,7 @@ python -m navigation.landing_zone.validate --runs 40 --out validation_out   # ~5
 ```
 
 **Güncel varsayımlar (13 Ara):** iniş hızı **9–20 m/s** (şartname 4.2.8; ilk sürüm 5–8 m/s varsaymıştı),
-takımın COTS listesindeki LiDAR **LightWare SF30/D** (tek nokta, 0.2–200 m) ve ana karttaki IMU **LSM6DSOX**
+takımın COTS listesindeki LiDAR **LightWare SF30/D** (tek nokta, 0.2–200 m) ve görev yükü kartındaki IMU **LSM6DSV32X** (15 Ara revizyonu; önceki LSM6DSOX ile aynı davranış, manyetometresiz)
 (manyetometre yok) eklendi. LiDAR'ın açıldığı irtifa = min(menzil, 150 m).
 
 1200 iniş (40 koşu × 5 arazi × 3 LiDAR × 2 IMU), iniş hızı 9–20 m/s:
@@ -149,8 +149,8 @@ takımın COTS listesindeki LiDAR **LightWare SF30/D** (tek nokta, 0.2–200 m) 
 | Bulgu | Sonuç |
 |---|---|
 | **SF30/D menzil sorununu çözüyor** | 12 m LiDAR gerçek iniş hızında bölgelerin ~1/9'unu görüyor, düz zeminde bile karar %75; SF30/D ~5/9 bölge, düz zeminde %100 |
-| **Uzun menzil + manyetometresiz IMU kötü bir ikili** | Yön (yaw) kayınca uzaktaki noktalar yanlış yere oturur; hata mesafeyle büyür. SF30/D + LSM6DSOX'ta 7° eğimde ort. 8.5°, 14° yamaçta 13.5° eğim hatası |
-| Manyetometre eklenince | Eğim hatası 1.3–2.0°'ye iniyor (SF30/D). Kart değişmeyecekse yön için GNSS rota açısı (SAM-M10Q, parafoil ileri süzülürken) yedek olarak kullanılabilir |
+| **Uzun menzil + manyetometresiz IMU kötü bir ikili** | Yön (yaw) kayınca uzaktaki noktalar yanlış yere oturur; hata mesafeyle büyür. SF30/D + LSM6DSV32X'te 7° eğimde ort. 8.5°, 14° yamaçta 13.5° eğim hatası |
+| Manyetometre eklenince | Eğim hatası 1.3–2.0°'ye iniyor (SF30/D). Kart değişmeyecekse yön için GNSS rota açısı (MAX-M10S, parafoil ileri süzülürken) yedek olarak kullanılabilir |
 | Tek noktalı LiDAR ve taşlar | Taşların ~%2'si ışının altına giriyor; taşlı arazide %38–45 yanlış seçim. Menzil bunu düzeltmiyor: tek ışın ince bir çizgi tarar |
 | Ölçüm gürültüsü tabanı | ~4.5 cm; düzlükten karesel olarak çıkarılıyor |
 
@@ -185,5 +185,5 @@ GCS "BEST LANDING ZONE" olarak harita/koordinat gösterebilir.
 
 **3. YAW aralığı?**
 Pakete **±180°** (`[-180, 180)`) gönderilir: `navigation.imu.orientation.yaw_for_packet()`. Filtre içeride 0–360 kullanıyor ama
-`i16 × 0.01°` 0–360'ı taşıyamaz. GCS göstermek için `yaw % 360` yapabilir. Not: manyetometresiz IMU'da (MPU6050, LSM6DSOX) yaw
+`i16 × 0.01°` 0–360'ı taşıyamaz. GCS göstermek için `yaw % 360` yapabilir. Not: manyetometresiz IMU'da (MPU6050, LSM6DSV32X) yaw
 mutlak yön değil, başlangıca göre göreli ve kayan bir açıdır; GCS'de "yaw (göreli)" yazılması önerilir.

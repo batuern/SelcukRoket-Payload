@@ -2,8 +2,8 @@
 
 Senaryolar: normal iniş, taşa iniş (LiDAR kesilir), yerde sürüklenme, havada sert sarsıntı,
 yüksekte paraşüt açılma şoku, LiDAR arızası, basınç arızası, LiDAR + basınç arızası,
-LiDAR + basınç arızası iken havada sarsıntı.
-Ölçüm hızı 100 Hz (IMU ile aynı).
+LiDAR + basınç arızası iken havada sarsıntı, LiDAR + basınç + GNSS arızası.
+Ölçüm hızı 100 Hz (IMU ile aynı), GNSS 10 Hz.
 
 Çalıştırma: python -m navigation.touchdown.sim
 """
@@ -13,7 +13,10 @@ import random
 from navigation.touchdown.detector import Sample, TouchdownDetector
 
 GROUND_ALT = 1030.0     # Aksaray civarı, m
+GNSS_GROUND_ALT = 1032.0  # rampada ölçülen GNSS irtifası (basınçtan farklı referans)
 MOUNT_M = 0.25          # LiDAR'ın yerdeyken gördüğü mesafe (montaj yüksekliği)
+FAIL_LIDAR = ("lidar_fail", "both_fail", "both_fail_gust", "all_fail")
+FAIL_BARO = ("baro_fail", "both_fail", "both_fail_gust", "all_fail")
 
 
 def stream(seed=0, descent=None, scenario="normal", rate=100):
@@ -23,12 +26,14 @@ def stream(seed=0, descent=None, scenario="normal", rate=100):
     alt0 = 60.0
     t_td = alt0 / v
     out, dt = [], 1.0 / rate
+    gnss_bias = r.uniform(-5, 5)          # MAX-M10S dikey hatası (sabit kısım)
+    k = 0
     t = 0.0
     while t < t_td + 6.0:
         h = max(0.0, alt0 - v * t)
         on_ground = t >= t_td
         # LiDAR
-        if scenario in ("lidar_fail", "both_fail", "both_fail_gust"):
+        if scenario in FAIL_LIDAR:
             lid = None
         elif on_ground:
             lid = None if scenario == "rock" else MOUNT_M + r.gauss(0, 0.02)
@@ -62,18 +67,21 @@ def stream(seed=0, descent=None, scenario="normal", rate=100):
         if scenario == "both_fail_gust" and abs(t - 3.5) < 0.05:
             a[0] += 3.0                                  # havada, IMU-yalnız ARM'dan sonra sarsıntı
         # basınç (BMP581 ~0.1 m gürültü)
-        baro = None if scenario in ("baro_fail", "both_fail", "both_fail_gust") else GROUND_ALT + h + r.gauss(0, 0.1)
+        baro = None if scenario in FAIL_BARO else GROUND_ALT + h + r.gauss(0, 0.1)
         if scenario == "drag" and on_ground:
             baro = GROUND_ALT + 0.3 * abs(math.sin(2 * math.pi * 0.7 * t)) + r.gauss(0, 0.1)
-        out.append(Sample(t, lid, tuple(a), baro, gyro))
+        gnss = None
+        if k % max(1, rate // 10) == 0 and scenario != "all_fail":
+            gnss = GNSS_GROUND_ALT + h + gnss_bias + r.gauss(0, 2.0)
+        out.append(Sample(t, lid, tuple(a), baro, gyro, gnss))
         t += dt
+        k += 1
     return out, t_td
 
 
 def run(scenario="normal", seed=0, descent=None, ground_known=True):
     samples, t_td = stream(seed, descent, scenario)
-    alt0 = 60.0
-    det = TouchdownDetector(GROUND_ALT if ground_known else None, arm_after_s=alt0 / 20.0)
+    det = TouchdownDetector(GROUND_ALT if ground_known else None, GNSS_GROUND_ALT)
     for s in samples:
         d = det.update(s)
         if d.release:
@@ -84,12 +92,13 @@ def run(scenario="normal", seed=0, descent=None, ground_known=True):
 
 SCENARIOS = ["normal", "rock", "drag", "gust", "deploy_shock", "lidar_fail", "baro_fail", "both_fail",
              "both_fail_gust"]
+NO_RELEASE_SCENARIOS = ["all_fail"]   # LiDAR + basınç + GNSS yok: bırakma yapılmamalı
 
 
 def main():
     print("| Senaryo | Bırakıldı | Havada bırakma | Gecikme ort. / en kötü (s) | Gerekçe (örnek) |")
     print("|---|---|---|---|---|")
-    for sc in SCENARIOS:
+    for sc in SCENARIOS + NO_RELEASE_SCENARIOS:
         res = [run(sc, seed) for seed in range(200)]
         rel = [x for x in res if x["release_t"] is not None]
         air = sum(x["in_air"] for x in res)
