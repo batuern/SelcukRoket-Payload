@@ -25,15 +25,15 @@ Kaynak: "Görev Yükü Elektronik Bileşen Listesi" (PRD_GY_A3 COTS, 10 Ara), me
 
 | Konu | Karar | Yazılıma etkisi |
 |---|---|---|
-| Ana kart | STM32F405 + BMP581 (basınç) + LSM6DSOX (IMU) + INA226 + MicroSD + SAM-M10Q (GNSS) + E22-900M30S (LoRa 868 MHz) | IMU'da **manyetometre yok** → yaw kayar. MicroSD → görev yükü üzeri kayıt mümkün |
+| Ana kart (15 Ara revizyonu) | Görev yükü ayrı STM32F405 kartı: BMP581 (basınç) + LSM6DSV32X (IMU, ±32 g) + INA226 (batarya) + MAX-M10S (GNSS) + SF30/D (JST-GH, UART/I2C) + 2 servo + buzzer + flaşör. Planda telsiz E22-400M22S, MicroSD yok | IMU'da **manyetometre yok** → yaw kayar. **MicroSD planda yok** → EK-5 1.5 için gerekli. Telsiz için bkz. `DONANIM_REVIZYONU.md` |
 | LiDAR | LightWare SF30/D, tek nokta, 0.2–200 m | Simülasyona eklendi. Menzil sorunu çözülüyor, taş tespiti sorunu kalıyor |
 | Paraşüt | Otonom güdümlü ram-air parafoil, 2 fren servosu (DS3235SG) | Seçilen bölgeye yönelmek mümkün; iniş kararının servo kontrolüne bağlanması gerekecek |
 | Ek mekanizmalar (Alparslan'ın notu) | Yere değince paraşütü bırakan servo; yere 1 m kala LiDAR'ı içeri çeken mekanizma | SF30/D en kısa 0.2 m ölçüyor; LiDAR içeri çekilmeden önce son kararın verilmiş olması gerekir. Bırakma servosu piroteknik olamaz (EK-5 1.7) |
-| Mimari | LiDAR + IMU + GNSS → Payload Computer → arazi analizi → iniş algoritması → STM32 → telemetri → GCS | Bizim Python kodu "Payload Computer"da çalışacak şekilde yazıldı |
+| Mimari | LiDAR + IMU + GNSS → görev yükü STM32F405 kartı → telemetri → GCS (ayrı Linux bilgisayar yok) | Python kodu referans ve test vektörü; uçuş kodu STM32'de C ile (Batu, PR #15 yorumu) |
 
 ## 3. Açık sorular
 
-1. **Payload Computer hangisi?** Mimari sayfası Raspberry Pi / Jetson diyor; COTS listesinde ise sadece STM32F405 ana kart
+1. **Payload Computer hangisi?** *(15 Ara: çözüldü, ayrı bilgisayar yok, görev yükü STM32F405 kartı.)* Mimari sayfası Raspberry Pi / Jetson diyor; COTS listesinde ise sadece STM32F405 ana kart
    var. Mekanik "Kuvvet Tespiti B" görevinde ise Pixhawk 4, Benewake TF03, RPi 4, RFD900 geçiyor (eski liste olabilir).
    Ayrı bir Linux bilgisayar yoksa arazi analizi + iniş algoritmasının STM32'ye C ile taşınması gerekir. → Batu / Alparslan
 2. **Manyetometre eklenebilir mi?** Simülasyonda SF30/D + manyetometresiz IMU ile 7° eğimde ortalama eğim hatası 8.5°,

@@ -4,7 +4,9 @@ Notion görevi "LiDAR arazi analizi + IMU / GNSS birleştirme":
 - Halime'nin zone bazlı arazi analizini algoritmaya bağla       -> rank_zones()
 - IMU güven koşulunu ekle (aşırı açıda kararı askıya al)        -> imu_gate()
 - Seçilen bölgeyi GNSS ile koordinatlandır                       -> zone_coordinates()
-- Sonucu (LandingResult) Batu'nun paket formatında ver            -> LandingResult.to_packet_fields()
+- Sonucu (LandingResult) Batu'nun paket formatında ver            -> LandingResult.to_packet_fields(),
+                                                                     packets.landing_zone_payload() (0x04),
+                                                                     packets.science_bytes() (telsiz, 17 bayt)
 
 Karar ASKIYA ALINDIĞINDA (status SUSPENDED) en iyi bölge gönderilmez ama son geçerli karar
 `last_valid` olarak tutulur: kısa bir sarsıntı yüzünden yer istasyonu boş kalmasın.

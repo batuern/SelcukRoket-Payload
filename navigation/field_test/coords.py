@@ -5,7 +5,7 @@ bölgenin ortasına gidilir ve referans nokta ölçülür (telefon GNSS'i ya da 
 ölçümün ortalaması). Aradaki mesafe raporlanır.
 
 Kabul ölçütü (öneri): hata <= bölge yarı genişliği (3 m) + iki GNSS'in belirsizliği.
-SAM-M10Q ~2.5 m CEP, telefon ~3-5 m -> varsayılan tolerans 3 + 5 = 8 m.
+MAX-M10S ~2.5 m CEP, telefon ~3-5 m -> varsayılan tolerans 3 + 5 = 8 m.
 """
 import csv
 import math

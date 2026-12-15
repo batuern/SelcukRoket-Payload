@@ -5,11 +5,12 @@ bir algoritma." Paraşüt bırakma servo/mekanik (EK-5 1.7: piroteknik yasak). H
 bırakmak görev yükünü serbest düşüşe sokar ve iniş hızı 20 m/s'yi aşar (şartname 4.2.8), bu yüzden
 "yanlış bırakma" "geç bırakma"dan çok daha kötüdür.
 
-Kullanılan veriler (hepsi ana kartta / görev yükünde var):
+Kullanılan veriler (hepsi görev yükü kartında var, Aviyonik revizyon planı 15 Ara):
   LiDAR (SF30/D, yere dik)  : yere mesafe. Yerde ~montaj yüksekliği ya da en kısa menzilin
                               (0.2 m) altında kalıp ölçüm vermez.
   Basınç (BMP581)           : dikey hız. Paraşütle inişte 9-20 m/s, yerde ~0. EN AYIRT EDİCİ işaret.
-  IMU (LSM6DSOX)            : çarpma anındaki ivme tepesi (yere değme ~3-10 g).
+  IMU (LSM6DSV32X, ±32 g)   : çarpma anındaki ivme tepesi (yere değme ~3-10 g).
+  GNSS (MAX-M10S)           : yalnızca LiDAR ve basınç ikisi de arızalıyken ARM için irtifa.
 
 Karar (3 işaretten en az 2'si):
   A. ÇARPMA      : |a| > 2.5 g, son 1.5 s içinde
@@ -23,9 +24,16 @@ Kilitler (hiçbiri geçmeden bırakma yok):
   3. HIZLI İNİŞ: son 0.3 s'de dikey hız > 4 m/s ise bırakma yok.
 Yedek (sensör arızası):
   - Basınç tek başına çalışıyorsa: ARM'dan sonra "DURDU" 3 s sürerse bırakılır.
-  - LiDAR ve basınç ikisi de yoksa: ARM yalnızca uçuş süresiyle olur (arm_after_s: ayrılma
-    irtifası / 20 m/s). Ondan sonra çarpma + 3 s boyunca hareketsizlik (ivme ~1 g VE jiroskop
-    < 8 °/s; paraşüt altındaki salınım 20-40 °/s olduğu için havada sağlanmaz) yeterli sayılır.
+  - LiDAR ve basınç ikisi de yoksa: ARM GNSS irtifasıyla olur (kalkış noktasına göre < 25 m;
+    GNSS dikey hatası ~5-10 m olduğu için pay büyük). Ondan sonra çarpma + 3 s boyunca
+    hareketsizlik (ivme ~1 g VE jiroskop < 8 °/s; paraşüt altındaki salınım 20-40 °/s olduğu için
+    havada sağlanmaz) yeterli sayılır.
+  - LiDAR, basınç ve GNSS üçü de yoksa: bırakma YAPILMAZ (görev yükü paraşütle sürüklenebilir ama
+    havada bırakma riski sıfır). Durum telemetride "bırakma yapılamıyor" olarak raporlanır.
+
+Zaman sayacı kullanılmaz: ARM ve bırakma kararları yalnızca sensör verisine dayanır (Aviyonik
+revizyon planı 4. madde, ÖTR UKB xxiii ile aynı ilke). Eski sürümdeki uçuş süresiyle ARM
+(arm_after_s) bu yüzden kaldırıldı.
 
 Hedef: yere değdikten sonra < 1 s'de bırakma, havada hiç bırakmama.
 """
@@ -40,6 +48,7 @@ STILL_VZ_MPS = 1.0
 STILL_MIN_S = 0.5
 ARM_LIDAR_M = 10.0
 ARM_BARO_AGL_M = 15.0
+ARM_GNSS_AGL_M = 25.0         # GNSS dikey hatası ~5-10 m
 AIRBORNE_LIDAR_M = 3.0
 FAST_VZ_MPS = 4.0
 FAST_WINDOW_S = 0.3
@@ -55,6 +64,7 @@ class Sample:
     accel_g: tuple | None = None          # (ax, ay, az) g
     baro_alt_m: float | None = None       # deniz seviyesine göre ya da göreli, m
     gyro_dps: tuple | None = None         # (gx, gy, gz) °/s
+    gnss_alt_m: float | None = None       # GNSS irtifası (m), yalnızca yedek ARM için
 
 
 @dataclass
@@ -65,13 +75,12 @@ class Decision:
 
 
 class TouchdownDetector:
-    def __init__(self, ground_alt_m=None, arm_after_s=None):
+    def __init__(self, ground_alt_m=None, gnss_ground_alt_m=None):
         """ground_alt_m: kalkış noktasının basınç irtifası (rampada ölçülür). Bilinmiyorsa None.
-        arm_after_s: ilk update'ten bu kadar süre sonra, LiDAR ve basınç yoksa IMU-yalnız ARM
-        (öneri: ayrılma irtifası / 20 m/s). None ise IMU-yalnız ARM yok."""
+        gnss_ground_alt_m: kalkış noktasının GNSS irtifası (rampada ölçülür). LiDAR ve basınç
+        ikisi de arızalıysa ARM için kullanılır. None ise o durumda bırakma yapılmaz."""
         self.ground_alt_m = ground_alt_m
-        self.arm_after_s = arm_after_s
-        self.t0 = None
+        self.gnss_ground_alt_m = gnss_ground_alt_m
         self.imu_only_armed = False
         self.armed = False
         self.released = None
@@ -98,8 +107,6 @@ class TouchdownDetector:
 
     def update(self, s: Sample) -> Decision:
         t, why = s.t, []
-        if self.t0 is None:
-            self.t0 = t
         if self.released is not None:
             return Decision(True, t, ["daha önce bırakıldı"])
 
@@ -140,9 +147,10 @@ class TouchdownDetector:
                 and s.baro_alt_m - self.ground_alt_m < ARM_BARO_AGL_M):
             self.armed = True
 
-        # LiDAR ve basınç yoksa uçuş süresiyle ARM (yedek)
-        if (not self.armed and self.arm_after_s is not None and s.lidar_m is None and s.baro_alt_m is None
-                and t - self.t0 >= self.arm_after_s):
+        # LiDAR ve basınç yoksa GNSS irtifasıyla ARM (yedek, zaman sayacı yok)
+        if (not self.armed and self.gnss_ground_alt_m is not None and s.gnss_alt_m is not None
+                and s.lidar_m is None and s.baro_alt_m is None
+                and s.gnss_alt_m - self.gnss_ground_alt_m < ARM_GNSS_AGL_M):
             self.armed = self.imu_only_armed = True
 
         # IMU çarpma
@@ -164,7 +172,7 @@ class TouchdownDetector:
         still = self.still_since is not None and t - self.still_since >= STILL_MIN_S
 
         if not self.armed:
-            return Decision(False, t, ["ARM yok (10 m altı görülmedi, uçuş süresi dolmadı)"])
+            return Decision(False, t, ["ARM yok (LiDAR, basınç ya da GNSS yere yakınlık göstermedi)"])
         if airborne:
             return Decision(False, t, ["LiDAR > 3 m: havada"])
         if t < self.fast_until:

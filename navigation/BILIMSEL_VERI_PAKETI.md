@@ -4,6 +4,11 @@ Haberleşme Sistemi Tasarım Raporu (Ali & Mert, Aviyonik): görev yükü telsiz
 (LoRa SF7 / BW125, 869.525 MHz, BTK %10 görev çevrimi sınırı). Kimlik, sayaç, zaman, durum, GPS, basınç irtifası
 ve batarya 20 bayt; **bilimsel görev verisine 17 bayt** kalıyor ("alanları netleşince paket kesinleşecek").
 
+> **15 Ara notu:** Aviyonik'in revizyon planında görev yükü kartı ana UKB'nin kopyası olarak çıkarılıyor ve üzerinde
+> **E22-400M22S** (433 MHz) kalıyor. Haberleşme raporundaki 37 bayt / 5 Hz hesabı ise görev yükü için **E22-900M30S**
+> (869.525 MHz, 500 mW ERP, %10 görev çevrimi) varsayıyor; 433 MHz bandında sınır 10 mW ERP ve aynı bant Ö-UKB
+> tarafından kullanılıyor. Modül 400M22S kalırsa 5 Hz ve 17 baytlık bütçe yeniden hesaplanmalı. → Aviyonik (Ali, Mert, Sinan)
+
 Şartname 4.3.7 bilimsel verinin en az 5 Hz inmesini istiyor; bu paket bunu karşılıyor. Görev yükü konumu
 ortak 20 baytta zaten var. Ayrıntılı veri (nav, bölge analizi, kararlar) SD karta yazılıyor (EK-5 1.5,
 `landing_zone/onboard_log.py`).

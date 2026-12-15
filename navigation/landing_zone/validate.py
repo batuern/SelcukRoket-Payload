@@ -27,8 +27,8 @@ SCENARIOS = {
 # ±5 cm doğruluk (< 500 ölçüm/s) -> 1σ ~ 3 cm alındı.
 LIDARS = {"TFmini Plus (12 m)": (12.0, 0.03), "LIDAR-Lite v3HP (40 m)": (40.0, 0.03),
           "LightWare SF30/D (200 m)": (200.0, 0.03)}
-# LSM6DSOX (takımın ana kartı) ve MPU6050: ikisinde de manyetometre yok.
-IMUS = {"LSM6DSOX/MPU6050 (manyetometresiz)": False, "Manyetometreli IMU": True}
+# LSM6DSV32X (görev yükü kartı, 15 Ara revizyonu; önceki LSM6DSOX) ve MPU6050: hiçbirinde manyetometre yok.
+IMUS = {"LSM6DSV32X/MPU6050 (manyetometresiz)": False, "Manyetometreli IMU": True}
 # Şartname 4.2.8: görev yükü iniş hızı 9-20 m/s
 DESCENT_MPS = (9.0, 20.0)
 # LiDAR'ın açılacağı irtifa: menzilden yüksek açmak anlamsız, 150 m üstü kararı uzatmaz

@@ -3,7 +3,7 @@
 import pytest
 
 from navigation.touchdown.detector import Sample, TouchdownDetector
-from navigation.touchdown.sim import SCENARIOS, run
+from navigation.touchdown.sim import NO_RELEASE_SCENARIOS, SCENARIOS, run
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS)
@@ -23,6 +23,24 @@ def test_releases_within_one_second(scenario):
 def test_both_sensors_failed_still_releases_but_later():
     lat = [run("both_fail", s)["latency"] for s in range(20)]
     assert all(2.5 < x < 4.0 for x in lat)
+
+
+@pytest.mark.parametrize("scenario", NO_RELEASE_SCENARIOS)
+def test_no_release_without_any_altitude_sensor(scenario):
+    """LiDAR, basınç ve GNSS yoksa yere yakınlık bilinemez: bırakma yapılmaz (zaman sayacı yok)."""
+    for seed in range(20):
+        assert run(scenario, seed)["release_t"] is None
+
+
+def test_detector_has_no_timer_arming():
+    """Aviyonik revizyon planı / ÖTR UKB xxiii: kurtarma kararında zaman sayacı kullanılmaz."""
+    import inspect
+    assert "arm_after_s" not in inspect.signature(TouchdownDetector).parameters
+    det = TouchdownDetector(ground_alt_m=None, gnss_ground_alt_m=None)
+    for k in range(3000):                                     # 30 s, hiçbir irtifa sensörü yok
+        d = det.update(Sample(k * 0.01, None, (0, 0, 4.0 if k == 1500 else 1.0), None, (0, 0, 0)))
+        assert not d.release
+    assert not det.armed
 
 
 def test_high_altitude_shock_is_ignored():
