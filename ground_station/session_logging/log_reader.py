@@ -1,6 +1,7 @@
 """Kayıt klasörünü geri okur. Bozuk dosyada ÇÖKMEZ: okunabileni okur, sorunları satır no + sebep ile listeler.
 
     python -m ground_station.session_logging.log_reader logs/2026-12-22_14-30-05
+    python -m ground_station.session_logging.log_reader parca.csv       # dışa aktarılmış tek dosya
 
 Bozuk değer düzeltilmez ve tahmin edilmez: alan None kalır ve sorun listesine yazılır.
 """
@@ -35,8 +36,9 @@ class Problem(NamedTuple):
 class Recording:
     """Okunan oturum."""
 
-    def __init__(self, directory):
+    def __init__(self, directory, path=None):
         self.dir = directory
+        self.path = path or directory                   # ekranda gösterilen yol (tek dosya da olabilir)
         self.meta = {}
         self.frames = []                                # ham kayıt: {pc_time_iso, pc_mono_s, port, result, raw}
         self.rows = {source: [] for source in CSV_NAMES}
@@ -57,7 +59,9 @@ class Recording:
 
 
 def read_recording(directory):
-    """Oturum klasörünü okur. Hiçbir dosya hatasında exception fırlatmaz, sorunlar recording.problems'ta."""
+    """Oturum klasörünü ya da tek bir CSV'yi okur. Hiçbir dosya hatasında exception fırlatmaz, sorunlar recording.problems'ta."""
+    if os.path.isfile(directory):
+        return _read_single_csv(directory)
     rec = Recording(directory)
     names = ["raw_frames.hex", *CSV_NAMES.values(), "events.csv", "meta.json"]
     if not any(os.path.isfile(os.path.join(directory, name)) for name in names):
@@ -69,6 +73,30 @@ def read_recording(directory):
         rec.rows[source] = [row for _, row in _read_table(rec, name, COLUMNS[source], time_column="pc_mono_s")]
     rec.events = [row for _, row in _read_table(rec, "events.csv", EVENT_COLUMNS)]
     _compare_with_raw(rec)
+    rec.finish()
+    return rec
+
+
+def _read_single_csv(path):
+    """Dışa aktarılmış CSV. Hangi kaynağın olduğu kolon adlarından anlaşılır."""
+    rec = Recording(os.path.dirname(path), path)
+    name = os.path.basename(path)
+    try:
+        with open(path, "rb") as f:
+            start = f.read(2000)
+    except OSError as e:
+        rec.problem("ERROR", name, None, "CANNOT_OPEN", e.strerror or str(e))
+        return rec
+    if b"science_hex" in start:
+        source = c.PAYLOAD
+    elif b"vspeed_ms" in start:
+        source = c.OUKB
+    else:
+        rec.problem("ERROR", name, None, "UNKNOWN_FILE", "görev yükü ya da Ö-UKB kayıt dosyası değil")
+        return rec
+    if start.startswith(b"# "):
+        rec.meta["format"] = start.split(b"\n")[0].decode("utf-8", "replace").strip("# \r")
+    rec.rows[source] = [row for _, row in _read_table(rec, name, COLUMNS[source], time_column="pc_mono_s")]
     rec.finish()
     return rec
 

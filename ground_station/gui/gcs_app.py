@@ -9,15 +9,18 @@ okuma tarafında (station.py) yapılır, ekran donsa da devam eder.
 """
 import argparse
 import sys
+from collections import deque
 from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMainWindow, QPushButton, QVBoxLayout, QWidget)
+                               QListWidget, QListWidgetItem, QMainWindow, QMenu, QPushButton, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 from ground_station import contract as c
 from ground_station import station as st
+from ground_station.gui.charts import Charts
 from ground_station.gui.log_window import LoadThread, LogWindow
 from ground_station.serial_reader import PortReader
 
@@ -28,6 +31,7 @@ OLD = VALUE + f"color: {GREY};"                  # eski ya da olmayan değer
 ALARM = VALUE + f"color: white; background: {RED};"
 EMPTY = "—"
 NOT_IN_PACKET = "pakette yok"
+CHART_S = 600                                    # canlı grafik son 10 dakikayı gösterir
 
 TITLES = {c.OUKB: "ÖZGÜN UKB", c.PAYLOAD: "GÖREV YÜKÜ", c.SKYLOGIC: "SKY LOGIC V2"}
 # (anahtar, etiket, biçim). Biçim None ise değer _special() içinde hazırlanır.
@@ -196,6 +200,7 @@ class GroundStation(QMainWindow):
         self.log_dir = log_dir
         self.station = None                             # Bağlan'da açılır, Kes'te kapanır
         self.readers = []
+        self.rows = {source: deque() for source in st.SOURCES}      # grafiğin son CHART_S saniyesi
         self.last_fixes = {}                            # oturumlar arası taşınır
         self.log_windows = []                           # açık kayıt pencereleri
         self.loader = None                              # kayıt okuyan thread
@@ -212,7 +217,10 @@ class GroundStation(QMainWindow):
         top.addWidget(self.connect_btn)
         top.addWidget(self.port_label)
         self.open_btn = QPushButton("Kayıt Aç")
-        self.open_btn.clicked.connect(self.choose_recording)
+        menu = QMenu(self.open_btn)
+        menu.addAction("Oturum klasörü...", self.choose_recording)
+        menu.addAction("Dışa aktarılmış CSV...", self.choose_csv)
+        self.open_btn.setMenu(menu)
         top.addWidget(self.open_btn)
 
         notice = QLabel(f"Paket sözleşmesi: {c.CONTRACT_STATUS}")
@@ -230,7 +238,14 @@ class GroundStation(QMainWindow):
         root = QVBoxLayout()
         root.addLayout(top)
         root.addWidget(notice)
-        root.addLayout(sources, 1)
+        values = QWidget()
+        values.setLayout(sources)
+        self.charts = Charts(interactive=False)
+        self.tabs = QTabWidget()
+        self.tabs.addTab(values, "Değerler")
+        self.tabs.addTab(self.charts, "Grafikler (son 10 dk)")
+        self.tabs.currentChanged.connect(self.refresh_charts)
+        root.addWidget(self.tabs, 1)
         root.addWidget(self.bad_label)
         root.addWidget(self.events)
         central = QWidget()
@@ -242,6 +257,9 @@ class GroundStation(QMainWindow):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.refresh)
         self.timer.start(200)
+        self.chart_timer = QTimer(self)                 # grafik çizmek pahalı: saniyede bir yeter
+        self.chart_timer.timeout.connect(self.refresh_charts)
+        self.chart_timer.start(1000)
         self.refresh()
 
     def _skylogic_panel(self):
@@ -276,6 +294,8 @@ class GroundStation(QMainWindow):
         except OSError as e:
             self.statusBar().showMessage(f"KAYIT KLASÖRÜ AÇILAMADI, bağlanılmadı: {e}")
             return
+        for rows in self.rows.values():
+            rows.clear()
         self.readers = [PortReader(port, self.station) for port in ports]
         for reader in self.readers:
             reader.start()
@@ -306,6 +326,11 @@ class GroundStation(QMainWindow):
         if directory:
             self.open_recording(directory)
 
+    def choose_csv(self):
+        path, _ = QFileDialog.getOpenFileName(self, "CSV seç", "", "CSV (*.csv)")
+        if path:
+            self.open_recording(path)
+
     def open_recording(self, directory):
         self.open_btn.setEnabled(False)
         self.open_btn.setText("Okunuyor...")
@@ -318,7 +343,7 @@ class GroundStation(QMainWindow):
     def _recording_loaded(self, recording):
         if recording.problems:
             first = recording.problems[0]
-            self._log_error(f"{recording.dir}: {len(recording.problems)} sorun, ilki {first.file} {first.code}")
+            self._log_error(f"{recording.path}: {len(recording.problems)} sorun, ilki {first.file} {first.code}")
         self.log_windows = [w for w in self.log_windows if w.isVisible()]      # kapatılanları bırak
         window = LogWindow(recording)
         self.log_windows.append(window)
@@ -343,6 +368,11 @@ class GroundStation(QMainWindow):
             return
         self._add_events(self.station.take_events())
         snap = self.station.snapshot()
+        for source, new_rows in self.station.take_rows().items():
+            rows = self.rows[source]
+            rows.extend(new_rows)
+            while rows and rows[0]["pc_mono_s"] < snap["elapsed"] - CHART_S:
+                rows.popleft()
         for source, panel in self.panels.items():
             panel.show_source(snap["sources"][source], snap)
         failed = [port for port, status in snap["ports"].items() if isinstance(status, str)]
@@ -360,6 +390,13 @@ class GroundStation(QMainWindow):
         else:
             self.statusBar().showMessage(f"● KAYIT: {snap['dir']}  |  oturum {duration(snap['elapsed'])}  |  "
                                          f"son yazma {(snap['last_write'] or '')[11:19]}")
+
+    def refresh_charts(self):
+        """Sadece grafik sekmesi açıkken çizer. Kes'ten sonra son görüntü kalır."""
+        if self.station is not None and self.charts.isVisible():
+            self.charts.set_rows(self.rows)
+            now = self.station.snapshot()["elapsed"]
+            self.charts.show_range(max(0, now - CHART_S), max(now, 60))
 
     def _add_events(self, events):
         for iso, level, source, event, detail in events:

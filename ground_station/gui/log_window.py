@@ -1,12 +1,17 @@
-"""Geçmiş kayıt penceresi: oturum özeti ve dosya sorunları. Canlı ekrandan bağımsızdır."""
+"""Geçmiş kayıt penceresi: özet, dosya sorunları, grafikler, CSV dışa aktarma. Canlı ekrandan bağımsızdır."""
+import math
+import os
 from collections import Counter
 
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QAbstractItemView, QHeaderView, QLabel, QTableWidget, QTableWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFileDialog, QHBoxLayout,
+                               QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QTabWidget,
                                QVBoxLayout, QWidget)
 
+from ground_station.gui.charts import NAMES, Charts
 from ground_station.session_logging.log_reader import read_recording, summary
+from ground_station.session_logging.series import export_csv
 from ground_station.session_logging.session_log import CSV_NAMES
 
 COLORS = {"ERROR": "#c62828", "WARNING": "#ef6c00"}
@@ -52,11 +57,11 @@ class LogWindow(QWidget):
     def __init__(self, recording):
         super().__init__()
         self.recording = rec = recording
-        self.setWindowTitle(f"Kayıt: {rec.dir}")
-        self.resize(950, 550)
+        self.setWindowTitle(f"Kayıt: {rec.path}")
+        self.resize(1200, 800)
 
-        closed = rec.meta.get("end", "düzgün kapanmamış")
-        info = QLabel(f"Klasör: {rec.dir}\nFormat: {rec.meta.get('format', 'bilinmiyor')}\n"
+        closed = rec.meta.get("end", "?")
+        info = QLabel(f"Kayıt: {rec.path}\nFormat: {rec.meta.get('format', 'bilinmiyor')}\n"
                       f"Sözleşme: {rec.meta.get('contract_status', 'bilinmiyor')}\n"
                       f"Başlangıç: {rec.meta.get('start', '?')}    Bitiş: {closed}")
         info.setWordWrap(True)
@@ -80,6 +85,71 @@ class LogWindow(QWidget):
         for p in rec.problems:
             add_row(self.problems, [p.level, p.file, p.line, p.code, p.detail], COLORS[p.level])
 
-        layout = QVBoxLayout(self)
+        overview = QWidget()
+        layout = QVBoxLayout(overview)
         for widget in (info, self.sources, rejected, self.result, self.problems):
             layout.addWidget(widget)
+
+        self.charts = Charts()
+        self.charts.set_rows(rec.rows)
+        times = [rows[i]["pc_mono_s"] for rows in rec.rows.values() if rows for i in (0, -1)]
+        self.full_range = (min(times), max(times)) if times else (0, 1)
+        self.charts.show_range(*self.full_range)
+
+        tabs = QTabWidget()
+        tabs.addTab(overview, "Özet ve dosya sorunları")
+        tabs.addTab(self.charts, "Grafikler")
+        root = QVBoxLayout(self)
+        root.addWidget(tabs)
+        root.addLayout(self._export_bar())
+
+    # ---- CSV dışa aktarma
+    def _export_bar(self):
+        self.source = QComboBox()
+        for source in CSV_NAMES:
+            self.source.addItem(NAMES[source], source)
+        self.start, self.end = QDoubleSpinBox(), QDoubleSpinBox()
+        for box in (self.start, self.end):
+            box.setRange(0, 1_000_000)
+            box.setDecimals(1)
+            box.setSuffix(" sn")
+        self._set_times(*self.full_range)
+        visible = QPushButton("Grafikte görünen aralık")
+        visible.clicked.connect(lambda: self._set_times(*self.charts.visible_range()))
+        everything = QPushButton("Tamamı")
+        everything.clicked.connect(lambda: self._set_times(*self.full_range))
+        save = QPushButton("CSV dışa aktar")
+        save.clicked.connect(self._choose_export_path)
+        self.export_result = QLabel()
+        bar = QHBoxLayout()
+        for widget in (self.source, QLabel("Başlangıç"), self.start, QLabel("Bitiş"), self.end,
+                       visible, everything, save):
+            bar.addWidget(widget)
+        bar.addWidget(self.export_result, 1)
+        return bar
+
+    def _set_times(self, start, end):
+        self.start.setValue(math.floor(start * 10) / 10)          # dışa doğru yuvarla: uçtaki paket düşmesin
+        self.end.setValue(math.ceil(end * 10) / 10)
+
+    def _choose_export_path(self):
+        name = f"{self.source.currentData().lower()}_{self.start.value():.0f}-{self.end.value():.0f}sn.csv"
+        path, _ = QFileDialog.getSaveFileName(self, "CSV dışa aktar", name, "CSV (*.csv)")
+        if path:
+            self.export_to(path)
+
+    def export_to(self, path):
+        source, start, end = self.source.currentData(), self.start.value(), self.end.value()
+        target = os.path.realpath(path)
+        if os.path.exists(os.path.join(os.path.dirname(target), "raw_frames.hex")):
+            self.export_result.setText("Oturum klasörüne yazılmaz (orijinal kayıt bozulmasın), başka klasör seç")
+            return
+        if not any(start <= row["pc_mono_s"] <= end for row in self.recording.rows[source]):
+            self.export_result.setText("Bu aralıkta paket yok, dosya yazılmadı")
+            return
+        try:
+            count = export_csv(path, source, self.recording.rows[source], start, end)
+        except OSError as e:
+            self.export_result.setText(f"YAZILAMADI: {e}")
+            return
+        self.export_result.setText(f"{count} satır yazıldı: {os.path.basename(path)}")

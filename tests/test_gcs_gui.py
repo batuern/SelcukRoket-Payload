@@ -193,3 +193,16 @@ def test_open_recording_while_live(start):
     wait(1)
     assert "LOG_READ_ERROR" in shown_events(w) and "LINK_LOST" not in shown_events(w)
     assert badge(w, c.PAYLOAD) == st.LIVE and w.open_btn.isEnabled()
+
+
+def test_live_charts(start):
+    w = start(Sender())
+    w.show()
+    w.tabs.setCurrentIndex(1)
+    wait(5, lambda: len(w.charts.rows[c.PAYLOAD]) > 8)
+    times, _ = w.charts.curves[c.PAYLOAD, "baro_alt_m"].getOriginalDataset()
+    assert len(times) > 8 and len(w.charts.rows[c.OUKB]) > len(w.charts.rows[c.PAYLOAD])
+    assert "LINK_LOST" not in shown_events(w)
+    w.toggle_connection()
+    w.toggle_connection()                                            # yeni oturumda eski grafik kalmaz
+    assert not any(w.rows.values())

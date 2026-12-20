@@ -38,6 +38,13 @@ def now_iso():
     return datetime.now().isoformat(timespec="milliseconds")
 
 
+def csv_row(row):
+    """Paket satırını CSV'ye yazılacak biçime çevirir (oturum kaydı ve dışa aktarma ortak kullanır)."""
+    fix = row["valid_fix"]
+    return {**row, "pc_mono_s": f"{row['pc_mono_s']:.3f}", "valid_fix": None if fix is None else int(fix),
+            "saturated": " ".join(row["saturated"])}
+
+
 def new_session_dir(root):
     """Yeni oturum klasörü açar. Aynı adda klasör varsa ASLA üzerine yazmaz, _2, _3... ekler."""
     base = os.path.join(root, datetime.now().strftime("%Y-%m-%d_%H-%M-%S"))
@@ -85,11 +92,9 @@ class SessionLog:
         self._raw.writerow({"pc_time_iso": iso, "pc_mono_s": f"{mono_s:.3f}", "port": port,
                             "result": result, "hex": data.hex()})
 
-    def packet(self, iso, mono_s, port, data):
-        row = {**data, "pc_time_iso": iso, "pc_mono_s": f"{mono_s:.3f}", "port": port,
-               "valid_fix": int(data["valid_fix"]), "saturated": " ".join(data["saturated"])}
-        self._csv[data["source"]].writerow(row)        # None alanlar boş yazılır
-        self.rows[data["source"]] += 1
+    def packet(self, row):
+        self._csv[row["source"]].writerow(csv_row(row))        # None alanlar boş yazılır
+        self.rows[row["source"]] += 1
 
     def event(self, iso, level, source, event, detail=""):
         self._events.writerow({"timestamp": iso, "level": level, "source": source,

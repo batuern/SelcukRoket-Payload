@@ -31,7 +31,9 @@ python -m pytest tests                                    # testler (pip install
 | `serial_reader.py` | Port başına okuma thread'i, koparsa 2 sn'de bir yeniden dener |
 | `session_logging/session_log.py` | Oturum kaydı |
 | `session_logging/log_reader.py` | Kayıt klasörünü geri okur, dosya sorunlarını satır no + sebep ile listeler |
-| `gui/log_window.py` | Geçmiş kayıt penceresi ("Kayıt Aç" düğmesi) |
+| `session_logging/series.py` | Grafik serileri (kesintide çizgi kopar) ve CSV dışa aktarma |
+| `gui/charts.py` | Altı grafik, canlı ekran ve eski kayıt ortak kullanır |
+| `gui/log_window.py` | Geçmiş kayıt penceresi: özet, dosya sorunları, grafikler, dışa aktarma |
 | `gui/gcs_app.py` | Ekran. 200 ms'de bir `station.py`'ye bakıp çizer |
 | `tools/telemetry_sim.py` | İki kaynağı da taklit eden simülatör, hata senaryoları dosyanın başında |
 
@@ -82,6 +84,16 @@ Bozuk dosyada program durmaz: sağlam satırlar okunur, bozuk değer tahmin edil
 
 ![Bozuk kayıt örneği](docs/img/kayit_okuyucu.png)
 
+## Grafikler ve CSV dışa aktarma
+- **Canlı:** "Grafikler" sekmesi son 10 dakikayı gösterir, saniyede bir çizilir. **Eski kayıt:** "Kayıt Aç" → "Grafikler".
+- İrtifa (basınç + GPS), Ö-UKB dikey hızı, batarya, RSSI, paket hızı. Fareyi üstüne getirince o andaki son paketin değerleri yazar.
+- Veri olmayan yerde çizgi **kopar**, düz çizgiyle birleştirilmez. Kesinti: sayaçta kayıp var ve zaman aşımı geçmiş, ya da 15 sn'den uzun boşluk.
+- Ö-UKB ve görev yükü irtifası ayrı grafikte: referansları farklı (biri belirsiz, biri rampaya göre).
+- **Dışa aktarma:** kaynak ve oturum saniyesi aralığı seçilir, çıkan dosya "Kayıt Aç → Dışa aktarılmış CSV" ile geri açılır.
+  Oturum klasörünün içine yazmaz, orijinal kayıt bozulmasın.
+
+![Eski kaydın grafikleri](docs/img/grafikler.png)
+
 ## Bilinen eksikler ve varsayımlar
 - Halime (BMP581) ve Elif (NMEA/UBX) kayıtları henüz okunmuyor: örnek dosya bekleniyor.
 - Gerçek donanım, COM port, USB çekme ve saatler süren çalışma denenmedi. 5 Hz şartı gerçek bağlantıda ayrıca ölçülecek.
@@ -90,4 +102,4 @@ Bozuk dosyada program durmaz: sağlam satırlar okunur, bozuk değer tahmin edil
 - Görev yükü tam 5 Hz gönderdiği için tek paket kaybı bile şartname sınırının altına düşürür. Telsiz hızında pay gerekli.
 - Ö-UKB paketinde "yere indi" biti yok. İnişten sonra 0.5 Hz'e düşünce 1 sn'lik eşik yüzünden ESKİ görünür.
 - Sıcaklık iki pakette de yok, görev yükünde basınç da yok. 17 baytlık bilimsel verinin içeriği belli değil, ham yazılıyor.
-- Sky Logic okunmuyor. Grafik, harita, hakem ekranı ve tekrar oynatma sıradaki görevler.
+- Sky Logic okunmuyor. Harita, hakem ekranı ve tekrar oynatma sıradaki görevler.

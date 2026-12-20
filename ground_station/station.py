@@ -5,6 +5,7 @@ tarafında verildiği için ekran donsa bile sahte LINK_LOST yazılmaz. Hepsi te
 """
 import threading
 import time
+from collections import deque
 
 from ground_station import contract as c
 from ground_station.session_logging.session_log import SessionLog, now_iso
@@ -14,6 +15,7 @@ from ground_station.telemetry.tracker import SourceTracker
 
 SOURCES = (c.OUKB, c.PAYLOAD)
 BAD_EVENT_S = 5.0              # aynı tür çerçeve hatası en fazla 5 sn'de bir yazılır (ham kayıtta hepsi var)
+MAX_WAITING_ROWS = 12000       # 10 Hz'te 20 dakika
 
 # Ekrandaki durum rozetleri
 NO_DATA, LIVE, STALE, FAULT, OFF = "VERİ YOK", "CANLI", "ESKİ", "HATA", "BAĞLI DEĞİL"
@@ -32,6 +34,8 @@ class Station:
         self.bad = {}                                  # hata kodu -> kaç kez
         self._bad_logged = {}                          # hata kodu -> (son yazma zamanı, o andaki sayı)
         self._events = []                              # arayüzün henüz almadığı olaylar
+        # Arayüzün henüz almadığı paketler (grafik için). Arayüz donarsa bellek büyümesin, dosyada hepsi var
+        self._rows = {source: deque(maxlen=MAX_WAITING_ROWS) for source in SOURCES}
         fixes = last_fixes or {}
         self.trackers = {s: SourceTracker(s, self.event, self.started, fixes.get(s)) for s in SOURCES}
         self.event("INFO", "APP", "SESSION_START", self.session.dir)
@@ -59,7 +63,8 @@ class Station:
                 if extra is None:
                     result = "DUPLICATE"
                 else:
-                    row = {**data, **extra}
+                    row = {**data, **extra, "pc_time_iso": iso, "pc_mono_s": now - self.started, "port": port}
+                    self._rows[data["source"]].append(row)
             elif count_bad:
                 self._bad_frame(result, f"{detail}: {chunk.raw[:16].hex(' ')}", now)
             self._write(self._record, port, iso, now - self.started, result, chunk.raw, row)
@@ -67,7 +72,7 @@ class Station:
     def _record(self, port, iso, mono_s, result, raw, row):
         self.session.raw(iso, mono_s, port, result, raw)
         if row is not None:
-            self.session.packet(iso, mono_s, port, row)
+            self.session.packet(row)
 
     def _bad_frame(self, code, detail, now):
         self.bad[code] = count = self.bad.get(code, 0) + 1
@@ -132,6 +137,14 @@ class Station:
         with self._lock:
             events, self._events = self._events, []
             return events
+
+    def take_rows(self):
+        """Son çağrıdan beri gelen paketler: {kaynak: [satır]}. Satırlar CSV'dekiyle aynı alanları taşır."""
+        with self._lock:
+            rows = {source: list(waiting) for source, waiting in self._rows.items()}
+            for waiting in self._rows.values():
+                waiting.clear()
+            return rows
 
     def snapshot(self, now=None):
         """Ekranın ihtiyacı olan her şey, tek seferde ve tutarlı."""
