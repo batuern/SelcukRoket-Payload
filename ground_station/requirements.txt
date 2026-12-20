@@ -1,3 +1,4 @@
 pyserial>=3.5
 pyside6>=6.6
+pyqtgraph>=0.13.7
 matplotlib>=3.7

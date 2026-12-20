@@ -1,23 +1,24 @@
-"""Sahte görev yükü: common/protocol formatında GERÇEK binary paket üretir (donanım gerekmez).
+"""Sahte alıcı: iki kaynağın 45 baytlık seri çerçevelerini üretir (donanım gerekmez).
 
-    python -m ground_station.tools.telemetry_sim --hatali            # TCP: socket://127.0.0.1:50007
-    python -m ground_station.tools.telemetry_sim --hatali --loop     # bitince baştan başlar
-    python -m ground_station.tools.telemetry_sim --hz 3              # düşük hız: COMM_LATENCY
-    python -m ground_station.tools.telemetry_sim --hz 1              # 2 Hz altı: COMM_LOST
-    python -m ground_station.tools.telemetry_sim --port COM5         # seri porttan gönder
+    python -m ground_station.tools.telemetry_sim                  # normal uçuş, socket://127.0.0.1:50007
+    python -m ground_station.tools.telemetry_sim --hatali         # hata senaryoları
+    python -m ground_station.tools.telemetry_sim --iki-port       # Ö-UKB 50007, görev yükü 50008
+    python -m ground_station.tools.telemetry_sim --gy-hz 3        # görev yükü uçuşta yavaş: RATE_LOW
+    python -m ground_station.tools.telemetry_sim --rampa-hz 0.2   # rampada en yavaş hız
 
-Uçuş (10 Hz'de): 0-2 sn IDLE, 2-4 ARMED, 4-9 ASCENT, 9-10 APOGEE, sonra DESCENT, LANDED.
-İniş skoru sadece DESCENT ve LANDED'da üretilir.
+Uçuş (sn): 0-30 rampa, 30 kalkış, 60 apogee + ayrılma, 62 paraşüt, 122 iniş, 152 son.
+Hızlar: rampa ve iniş sonrası 0.5 Hz, uçuşta Ö-UKB 10 Hz, görev yükü 5 Hz.
+Sayılar (konum, iniş süresi, batarya) sadece ekranı denemek için, gerçek uçuş hesabı değil.
 
---hatali senaryoları:
-    6-9 sn    LiDAR menzil dışı (0xFFFE, yüksekte normal: arıza değil)
-    12-15 sn  LiDAR verisi yok (0xFFFF)
-    16-18 sn  IMU hatası (IMU_OK=0)
-    20-23 sn  GNSS kaybı (GNSS_OK=0, konum eski değerde kalır)
-    26-28 sn  iniş skoru düşer
-    30-33 sn  tam sessizlik
-    35 sn     5 paket kaybolur
-    her 6 sn  bozuk veri (sırayla: CRC hatası, yarım paket, çöp bayt)
+--hatali senaryoları (sn):
+    8-20    rampada görev yükü susar (LINK_LOST, 6 sn eşik)
+    38      bozuk CRC         42  yanlış uzunluk    46  yarım çerçeve
+    50      bilinmeyen kanal  54  yanlış kimlik     58  araya çöp bayt
+    66-69   uçuşta görev yükü susar (Ö-UKB etkilenmemeli)
+    75      görev yükünden 5 paket kaybolur
+    80-86   görev yükü GPS fix kaybı
+    90'dan sonra görev yükü bataryası düşük
+    Ayrıca görev yükünün saati 65000'den başlar: 53.6. saniyede taşar (TIME_WRAP)
 """
 import argparse
 import random
@@ -25,144 +26,181 @@ import socket
 import struct
 import time
 
-from common.protocol import packet as proto
+from ground_station import contract as c
 
-IDLE, ARMED, ASCENT, APOGEE, DESCENT, LANDED = range(6)
-EVENT_OF_STATE = {ARMED: 0x01, ASCENT: 0x02, APOGEE: 0x03, DESCENT: 0x04, LANDED: 0x05}
-GROUND_M, TOP_M = 1000.0, 1500.0         # deniz seviyesine göre
-LANDED_STEPS = 50                        # indikten sonra 5 sn daha gönder
-
-def steps(hatali, rng=random):
-    """Her adımda (0,1 sn) gönderilecek parçaların listesini ve ek sessizliği (adım) üretir."""
-    seq = 0
-    alt, lat, lon = GROUND_M, 38.0247, 32.5069
-    state, landed = IDLE, 0
-    i = 0
-
-    def frame_bytes(ptype, payload):
-        nonlocal seq
-        raw = proto.encode(ptype, seq, i * 100, payload)
-        seq = (seq + 1) & 0xFFFF
-        return raw
-
-    while landed < LANDED_STEPS:
-        previous = state
-        if i < 20:
-            state = IDLE
-        elif i < 40:
-            state = ARMED
-        elif i < 90:
-            state, alt = ASCENT, min(TOP_M, alt + (TOP_M - GROUND_M) / 50)
-        elif i < 100:
-            state = APOGEE
-        elif alt > GROUND_M:
-            state, alt = DESCENT, max(GROUND_M, alt - rng.uniform(1.0, 1.4))
-        else:
-            state = LANDED
-            landed += 1
-
-        out = []
-        if state != previous:
-            arg = round(alt / 10) if state == APOGEE else 0
-            out.append(frame_bytes(proto.TYPE_EVENT, struct.pack("<BH", EVENT_OF_STATE[state], arg)))
-
-        gnss_ok = not (hatali and 200 <= i < 230)
-        if gnss_ok:                                           # kayıpta konum eski değerde kalır
-            lat += rng.uniform(-2e-6, 5e-6)
-            lon += rng.uniform(-2e-6, 5e-6)
-        height = alt - GROUND_M
-        lidar = min(65000, max(0, round((height + rng.gauss(0, 0.3)) * 100)))
-        if hatali and 60 <= i < 90:
-            lidar = proto.LIDAR_OUT_OF_RANGE
-        if hatali and 120 <= i < 150:
-            lidar = proto.INVALID_U16
-        imu_ok = not (hatali and 160 <= i < 180)
-        score = proto.INVALID_U8
-        if state in (DESCENT, LANDED):
-            score = round(min(100, max(0, 88 + rng.gauss(0, 3))))
-            if hatali and 260 <= i < 280:
-                score = round(70 - (i - 260) * 2)
-        landing = score != proto.INVALID_U8
-        status = 0 if not landing else 1 if score >= 75 else 2 if score >= 40 else 3
-        flags = ((proto.FLAG_GNSS_OK if gnss_ok else 0) | (proto.FLAG_IMU_OK if imu_ok else 0)
-                 | (status << proto.LZ_STATUS_SHIFT))
-        zone, flatness, slope, obstacle = ((ord("E"), round(min(100, score + 4)), 4.0, 0) if landing
-                                           else (0, proto.INVALID_U8, None, proto.INVALID_U8))
-        telemetry = frame_bytes(proto.TYPE_TELEMETRY, proto.telemetry(
-            state, lat, lon, alt, (rng.gauss(0, .02), rng.gauss(0, .02), 1.0),
-            (rng.gauss(0, 1), rng.gauss(0, 1), 0), (rng.gauss(0, 3), rng.gauss(0, 3), 120.0),
-            lidar, score, round(8200 - i), flags,
-            lz_zone=zone, flatness=flatness, slope_deg=slope, obstacle=obstacle))
-        out.append(telemetry)
-        if i % 10 == 0:                                       # 1 Hz
-            out.append(frame_bytes(proto.TYPE_HEARTBEAT, struct.pack("<BH", state, 0)))
-            if landing:                                       # 1 Hz LANDING_ZONE (v0.3)
-                out.append(frame_bytes(proto.TYPE_LANDING_ZONE,
-                                       proto.landing_zone("E", lat, lon, score, status)))
-
-        if hatali and i and i % 60 == 0:                      # bozuk veri
-            kind = i // 60 % 3
-            k = out.index(telemetry)
-            if kind == 0:
-                broken = bytearray(telemetry)
-                broken[20] ^= 0x10
-                out[k] = bytes(broken)                        # CRC tutmaz
-            elif kind == 1:
-                out[k] = telemetry[:25]                       # yarım paket
-            else:
-                out.insert(k, b"\x00\xff\xaa garbage")        # araya çöp girer, paket sağlam
-        if hatali and 350 <= i < 355:
-            out = []                                          # üretildi ama yere ulaşmadı
-        yield out, (30 if hatali and i == 300 else 0)
-        i += 1
+LAUNCH, APOGEE, CHUTE, LANDING, END = 30.0, 60.0, 62.0, 122.0, 152.0
+APOGEE_M = 7000.0
+PAD_LAT, PAD_LON, PAD_M = 38.0247, 32.5069, 1000.0     # uydurma rampa konumu
 
 
-def stream(send, hatali, loop, period):
+def frame(channel, packet, rssi=-90, snr_db=8.0):
+    """37 baytlık paketi alıcı MCU'nun yaptığı gibi seri çerçeveye koyar."""
+    body = struct.pack("<BB37sbb", c.FRAME_LEN, channel, packet, rssi, round(snr_db / c.SNR_SCALE))
+    return c.SYNC + body + struct.pack("<H", c.crc16_ccitt_false(body))
+
+
+def payload_packet(counter=0, ticks=0, status=0b00100001, lat=PAD_LAT, lon=PAD_LON, gps_alt=PAD_M,
+                   sats=12, fix=2, baro=0.0, batt=12.0, science=bytes(17), source_id=None):
+    return struct.pack(c.PAYLOAD_FMT, c.SOURCE_IDS[c.PAYLOAD] if source_id is None else source_id,
+                       counter % 65536, ticks % 65536, status,
+                       round(lat / c.LATLON_SCALE), round(lon / c.LATLON_SCALE),
+                       round(gps_alt / c.GPS_ALT_SCALE), sats | fix << 6,
+                       round(baro / c.PAYLOAD_BARO_SCALE), round(batt / c.BATT_SCALE), science)
+
+
+def oukb_packet(counter=0, ticks=0, status=0, baro=PAD_M, vspeed=0.0, pressure=900.0, acc=(0, 0, 1),
+                ang=(0, 0, 0), lat=PAD_LAT, lon=PAD_LON, gps_alt=PAD_M, sats=12, fix=2, batt=11.7):
+    return struct.pack(c.OUKB_FMT, c.SOURCE_IDS[c.OUKB], counter % 65536, ticks % 65536, status,
+                       round(baro / c.OUKB_BARO_SCALE), round(vspeed / c.VSPEED_SCALE),
+                       round(pressure / c.PRESSURE_SCALE), *(round(a / c.ACC_SCALE) for a in acc),
+                       *(round(a / c.ANGLE_SCALE) for a in ang),
+                       round(lat / c.LATLON_SCALE), round(lon / c.LATLON_SCALE),
+                       round(gps_alt / c.GPS_ALT_SCALE), sats | fix << 6, round(batt / c.BATT_SCALE))
+
+
+def flight(t):
+    """t anında (yerden irtifa m, dikey hız m/s)."""
+    if t < LAUNCH or t >= LANDING:
+        return 0.0, 0.0
+    if t < APOGEE:                                     # yavaşlayarak tırmanır, apogee'de hız 0
+        left = 1 - (t - LAUNCH) / (APOGEE - LAUNCH)
+        return APOGEE_M * (1 - left ** 2), 2 * APOGEE_M * left / (APOGEE - LAUNCH)
+    if t < CHUTE:
+        return APOGEE_M - 9.81 * (t - APOGEE) ** 2 / 2, -9.81 * (t - APOGEE)
+    start = APOGEE_M - 9.81 * (CHUTE - APOGEE) ** 2 / 2
+    speed = start / (LANDING - CHUTE)
+    return start - speed * (t - CHUTE), -speed
+
+
+def position(t, drift):
+    """Uçuş sırasında rampadan uzaklaşır, inince durur."""
+    moving = min(max(t - LAUNCH, 0), LANDING - LAUNCH)
+    return PAD_LAT + drift * moving, PAD_LON + drift * 0.8 * moving
+
+
+def status_bits(t, starts):
+    """starts: (bit, kaçıncı saniyede 1 olur) listesi."""
+    return sum(1 << bit for bit, start in starts if t >= start)
+
+
+def oukb_frame(t, i, rng):
+    alt, speed = flight(t)
+    lat, lon = position(t, 2e-5)
+    status = status_bits(t, ((0, LAUNCH), (1, LAUNCH + 5), (2, LAUNCH + 8), (4, APOGEE), (5, APOGEE),
+                             (6, 115), (7, 115)))
+    packet = oukb_packet(i, round(t * 10), status, PAD_M + alt, speed,
+                         900 * (1 - alt / 44330) ** 5.255, (rng.gauss(0, .05), rng.gauss(0, .05), 1.0),
+                         (rng.gauss(0, 2), rng.gauss(0, 2), 45.0), lat, lon, PAD_M + alt)
+    return frame(0x01, packet, rng.randint(-95, -85), rng.uniform(6, 10))
+
+
+def payload_frame(t, i, rng, hatali):
+    alt, _ = flight(t)
+    lat, lon = position(t, 3e-5)
+    status = status_bits(t, ((0, 0), (5, 0), (1, LAUNCH), (2, APOGEE), (3, CHUTE), (4, LANDING), (6, APOGEE)))
+    sats, fix, batt, first_tick = 12, 2, 12.0 - t / 300, 0
+    if hatali:
+        first_tick = 65000
+        if 80 <= t < 86:
+            status &= ~1
+            sats, fix = 3, 0
+        if t >= 90:
+            status |= 1 << 7
+            batt = 10.2
+    packet = payload_packet(i, first_tick + round(t * 10), status, lat, lon, PAD_M + alt, sats, fix,
+                            alt + rng.gauss(0, 1), batt, i.to_bytes(4, "little") + bytes(13))
+    return frame(0x02, packet, rng.randint(-105, -95), rng.uniform(2, 6))
+
+
+def broken_frames():
+    """(saniye, baytlar): --hatali'de bir kez gönderilen bozuk veriler."""
+    good = frame(0x02, payload_packet())
+    crc, length = bytearray(good), bytearray(good)
+    crc[20] ^= 0x10
+    length[2] = 39
+    return [(38, bytes(crc)), (42, bytes(length)), (46, good[:25]), (50, frame(0x07, payload_packet())),
+            (54, frame(0x02, payload_packet(source_id=0x55))), (58, b"\x00\xff\xaa garbage")]
+
+
+def stream_events(hatali=False, rng=None, oukb_hz=10.0, gy_hz=5.0, rampa_hz=0.5):
+    """Zaman sırasıyla (saniye, kaynak, baytlar) üretir."""
+    rng = rng or random.Random()
+    broken = broken_frames() if hatali else []
+    flight_hz = {c.OUKB: oukb_hz, c.PAYLOAD: gy_hz}
+    offset = {c.OUKB: 0.0, c.PAYLOAD: 0.05}            # iki kaynak aynı anda göndermesin
+    next_t = dict(offset)
+    count = {c.OUKB: 0, c.PAYLOAD: 0}
+    dropped = 0
     while True:
-        next_t = time.monotonic()
-        for out, silence in steps(hatali):
-            for raw in out:
-                send(raw)
-            # sleep(period) yerine hedef zamana bekle: Windows'ta hız kaymasın
-            next_t += period * (1 + silence)
-            time.sleep(max(0, next_t - time.monotonic()))
-        print("Görev yükü yere indi.")
-        if not loop:
+        source = min(next_t, key=next_t.get)
+        t, i = next_t[source], count[source]
+        if t >= END:
             return
+        while broken and broken[0][0] <= t:
+            yield t, c.PAYLOAD, broken.pop(0)[1]
+        count[source] += 1                             # susarken de sayaç artar: paketler havada kayboldu
+        if source == c.OUKB:
+            yield t, source, oukb_frame(t, i, rng)
+        elif hatali and (8 <= t < 20 or 66 <= t < 69):
+            pass
+        elif hatali and t >= 75 and dropped < 5:
+            dropped += 1
+        else:
+            yield t, source, payload_frame(t, i, rng, hatali)
+        next_t[source] = t + 1 / (flight_hz[source] if LAUNCH <= t < LANDING else rampa_hz)
+        if t < LAUNCH < next_t[source]:                # kalkışta beklemeden uçuş hızına geç
+            next_t[source] = LAUNCH + offset[source]
+
+
+def play(send, **options):
+    """Çerçeveleri gerçek zamanında gönderir. Hedef zamana beklenir ki hız kaymasın."""
+    start = time.monotonic()
+    for t, source, raw in stream_events(**options):
+        time.sleep(max(0, start + t - time.monotonic()))
+        send(source, raw)
+
+
+def accept_all(tcp_ports):
+    servers = []
+    for port in tcp_ports:
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", port))
+        server.listen(1)
+        servers.append(server)
+    print("GCS bekleniyor:", ", ".join(f"socket://127.0.0.1:{p}" for p in tcp_ports))
+    conns = []
+    for server in servers:
+        conns.append(server.accept()[0])
+        server.close()
+    time.sleep(0.5)                                    # pyserial açılışta giriş tamponunu temizliyor
+    return conns
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Sahte görev yükü")
-    ap.add_argument("--port", help="seri port (COM5 vb.); verilmezse TCP sunucu açar")
-    ap.add_argument("--baud", type=int, default=115200)
-    ap.add_argument("--tcp-port", type=int, default=50007)
+    ap = argparse.ArgumentParser(description="Sahte alıcı (Ö-UKB + görev yükü)")
     ap.add_argument("--hatali", action="store_true", help="hata senaryolarını oynat")
+    ap.add_argument("--iki-port", action="store_true", help="iki kaynağı ayrı portlardan gönder")
     ap.add_argument("--loop", action="store_true", help="bitince baştan başla")
-    ap.add_argument("--hz", type=float, default=10, help="telemetri hızı")
+    ap.add_argument("--oukb-hz", type=float, default=10.0)
+    ap.add_argument("--gy-hz", type=float, default=5.0)
+    ap.add_argument("--rampa-hz", type=float, default=0.5)
+    ap.add_argument("--tcp-port", type=int, default=50007)
     args = ap.parse_args()
-    options = (args.hatali, args.loop, 1 / args.hz)
-
-    if args.port:
-        import serial
-        with serial.Serial(args.port, args.baud) as ser:
-            stream(ser.write, *options)
-        return
-
-    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.bind(("127.0.0.1", args.tcp_port))
-    srv.listen(1)
+    tcp_ports = [args.tcp_port, args.tcp_port + 1] if args.iki_port else [args.tcp_port]
     while True:
-        print(f"Bekleniyor: socket://127.0.0.1:{args.tcp_port}")
-        conn, _ = srv.accept()
-        print("Ground Station bağlandı.")
+        conns = accept_all(tcp_ports)
+        print("GCS bağlandı.")
+        target = {c.OUKB: conns[0], c.PAYLOAD: conns[-1]}
         try:
-            stream(conn.sendall, *options)
-            if not args.loop:
-                return
+            play(lambda source, raw: target[source].sendall(raw), hatali=args.hatali,
+                 oukb_hz=args.oukb_hz, gy_hz=args.gy_hz, rampa_hz=args.rampa_hz)
+            print("Uçuş bitti.")
         except OSError:
-            print("Ground Station bağlantıyı kesti.")
-        finally:
+            print("GCS bağlantıyı kesti.")
+        for conn in conns:
             conn.close()
+        if not args.loop:
+            return
 
 
 if __name__ == "__main__":
