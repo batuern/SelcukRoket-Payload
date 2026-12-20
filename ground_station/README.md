@@ -8,6 +8,7 @@ Sorumlu: Sümeyra. Eski sürüm (LiDAR, iniş bölgesi, protokol v0.3) `arsiv/gc
 
 ## Kurulum ve çalıştırma
 Python 3.12 ya da üstü. Komutlar depo kökünden. Kurulumdan sonra internet gerekmez.
+**Adım adım kurulum, internetsiz kurulum, yarışma günü listesi ve sorun çözme: [kurulum kılavuzu](docs/kurulum_kilavuzu.md).**
 
 ```
 pip install -r ground_station/requirements.txt
@@ -43,7 +44,7 @@ python -m pytest tests                                    # testler (pip install
 | `gui/gcs_app.py` | Ekran. 200 ms'de bir `station.py`'ye bakıp çizer |
 | `tools/telemetry_sim.py` | İki kaynağı da taklit eden simülatör, hata senaryoları dosyanın başında |
 
-Belgeler: [kavram notu](docs/kavram_notu.md), [üç kaynak ayrımı](docs/uc_kaynak_ayrimi.md), [hakem ekranı ihtiyaçları](docs/hakem_ekrani_ihtiyaclari.md), [test raporu](docs/test_raporu_rev04.md)
+Belgeler: [teslim ve kabul kriterleri](docs/teslim_rev04.md), [kurulum kılavuzu](docs/kurulum_kilavuzu.md), [kavram notu](docs/kavram_notu.md), [üç kaynak ayrımı](docs/uc_kaynak_ayrimi.md), [hakem ekranı ihtiyaçları](docs/hakem_ekrani_ihtiyaclari.md), [test raporu](docs/test_raporu_rev04.md)
 
 ![Görev yükü kesintisi](docs/img/gy_kesinti.png)
 
