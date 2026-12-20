@@ -30,6 +30,8 @@ python -m pytest tests                                    # testler (pip install
 | `station.py` | Hepsini bağlar: baytlar girer, kayıt ve durum çıkar. Ekran bilmez |
 | `serial_reader.py` | Port başına okuma thread'i, koparsa 2 sn'de bir yeniden dener |
 | `session_logging/session_log.py` | Oturum kaydı |
+| `session_logging/log_reader.py` | Kayıt klasörünü geri okur, dosya sorunlarını satır no + sebep ile listeler |
+| `gui/log_window.py` | Geçmiş kayıt penceresi ("Kayıt Aç" düğmesi) |
 | `gui/gcs_app.py` | Ekran. 200 ms'de bir `station.py`'ye bakıp çizer |
 | `tools/telemetry_sim.py` | İki kaynağı da taklit eden simülatör, hata senaryoları dosyanın başında |
 
@@ -61,13 +63,31 @@ Geçersiz alan boştur. Ana zaman `pc_time_iso`, paket saati ek kolondur.
 | sadece PAYLOAD | `RATE_LOW/OK`, `BATT_LOW/OK`, `SD_OFF/OK` |
 | PARSER | `CRC_ERROR`, `BAD_LENGTH`, `NO_SYNC`, `PARTIAL_FRAME`, `UNKNOWN_CHANNEL`, `BAD_SOURCE` |
 | SERIAL | `PORT_OK`, `PORT_LOST`, `PORT_OPEN_FAILED` |
-| APP | `SESSION_START/END`, `DISK_ERROR/OK` |
+| APP | `SESSION_START/END`, `DISK_ERROR/OK`, `LOG_READ_ERROR` |
+
+## Kayıt okuma
+Ekranda "Kayıt Aç" ya da `python -m ground_station.session_logging.log_reader logs/<oturum>`.
+Bozuk dosyada program durmaz: sağlam satırlar okunur, bozuk değer tahmin edilmez, boş kalır.
+
+| Kod | Anlamı |
+|---|---|
+| `BAD_LINE`, `BAD_VALUE`, `BAD_HEX`, `NO_TIME` | O satır ya da o alan bozuk |
+| `TRUNCATED` | Son satır yarım (elektrik kesilmiş olabilir), kullanılmaz |
+| `EMPTY_FILE`, `NO_HEADER`, `MISSING_COLUMN`, `CANNOT_OPEN` | Dosya boş, başlıksız, kolonu eksik ya da açılamıyor |
+| `BAD_FORMAT` | İlk satırdaki format etiketi yok ya da farklı, yine de okumayı dener |
+| `WRONG_SEPARATOR` | Excel ile kaydedilmiş. Orijinal dosyayı kullanın |
+| `CRC_ERROR`, `BAD_LENGTH`, `UNKNOWN_CHANNEL`, `BAD_SOURCE` | Kaydedilirken sağlam olan ham çerçeve artık tutmuyor: dosya sonradan bozulmuş ya da sözleşme değişmiş |
+| `ROW_MISMATCH` | Ham kayıt ile CSV'nin paket sayısı farklı |
+| `TIME_BACK`, `NOT_CLOSED`, `BAD_JSON`, `NOT_A_SESSION` | Zaman geri gitmiş, oturum düzgün kapanmamış, `meta.json` bozuk, klasör kayıt değil |
+
+![Bozuk kayıt örneği](docs/img/kayit_okuyucu.png)
 
 ## Bilinen eksikler ve varsayımlar
+- Halime (BMP581) ve Elif (NMEA/UBX) kayıtları henüz okunmuyor: örnek dosya bekleniyor.
 - Gerçek donanım, COM port, USB çekme ve saatler süren çalışma denenmedi. 5 Hz şartı gerçek bağlantıda ayrıca ölçülecek.
 - Kaynak kimlikleri (`0xA1`, `0xA2`) rehberdeki örnek değerler. Kart farklı gönderirse bütün paketler `BAD_SOURCE`
   olur (ham kayıtta durur): `contract.py` → `SOURCE_IDS`.
 - Görev yükü tam 5 Hz gönderdiği için tek paket kaybı bile şartname sınırının altına düşürür. Telsiz hızında pay gerekli.
 - Ö-UKB paketinde "yere indi" biti yok. İnişten sonra 0.5 Hz'e düşünce 1 sn'lik eşik yüzünden ESKİ görünür.
 - Sıcaklık iki pakette de yok, görev yükünde basınç da yok. 17 baytlık bilimsel verinin içeriği belli değil, ham yazılıyor.
-- Sky Logic okunmuyor. Grafik, harita, hakem ekranı, kayıt okuyucu ve tekrar oynatma sıradaki görevler.
+- Sky Logic okunmuyor. Grafik, harita, hakem ekranı ve tekrar oynatma sıradaki görevler.

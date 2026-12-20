@@ -71,7 +71,7 @@ class SessionLog:
         # newline="": satır sonunu csv modülü yazar (yoksa Windows'ta araya boş satır girer)
         f = open(os.path.join(self.dir, name), "w", newline="", encoding="utf-8")
         self._files.append(f)
-        f.write(FORMAT_LINE + "\n")
+        f.write(FORMAT_LINE + "\r\n")                  # csv modülü de \r\n kullanıyor
         writer = csv.DictWriter(f, fieldnames=columns, extrasaction="ignore")
         writer.writeheader()
         f.flush()
@@ -93,7 +93,7 @@ class SessionLog:
 
     def event(self, iso, level, source, event, detail=""):
         self._events.writerow({"timestamp": iso, "level": level, "source": source,
-                               "event": event, "detail": detail})
+                               "event": event, "detail": " ".join(detail.split())})     # tek satır kalsın
 
     def flush(self):
         for f in self._files:

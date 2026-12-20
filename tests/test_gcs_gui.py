@@ -176,3 +176,20 @@ def test_unopenable_port_and_log_dir(tmp_path):
     w.toggle_connection()
     assert w.station is None and "AÇILAMADI" in w.statusBar().currentMessage()
     w.close()
+
+
+def test_open_recording_while_live(start):
+    w = start(Sender())
+    directory = w.station.session.dir
+    w.toggle_connection()
+    with open(os.path.join(directory, "payload.csv"), "ab") as f:
+        f.write(b"cop\r\n")
+    w.toggle_connection()
+    wait(5, lambda: badge(w, c.PAYLOAD) == st.LIVE)
+    w.open_recording(directory)
+    wait(5, lambda: bool(w.log_windows))
+    table = w.log_windows[0].problems
+    assert [table.item(0, i).text() for i in (1, 3)] == ["payload.csv", "BAD_LINE"]
+    wait(1)
+    assert "LOG_READ_ERROR" in shown_events(w) and "LINK_LOST" not in shown_events(w)
+    assert badge(w, c.PAYLOAD) == st.LIVE and w.open_btn.isEnabled()

@@ -9,14 +9,16 @@ okuma tarafında (station.py) yapılır, ekran donsa da devam eder.
 """
 import argparse
 import sys
+from datetime import datetime
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QColor
-from PySide6.QtWidgets import (QApplication, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
                                QListWidget, QListWidgetItem, QMainWindow, QPushButton, QVBoxLayout, QWidget)
 
 from ground_station import contract as c
 from ground_station import station as st
+from ground_station.gui.log_window import LoadThread, LogWindow
 from ground_station.serial_reader import PortReader
 
 GREEN, YELLOW, ORANGE, RED, GREY = "#2e7d32", "#f9a825", "#ef6c00", "#c62828", "#757575"
@@ -195,6 +197,8 @@ class GroundStation(QMainWindow):
         self.station = None                             # Bağlan'da açılır, Kes'te kapanır
         self.readers = []
         self.last_fixes = {}                            # oturumlar arası taşınır
+        self.log_windows = []                           # açık kayıt pencereleri
+        self.loader = None                              # kayıt okuyan thread
 
         self.port_edit = QLineEdit(ports)
         self.port_edit.setToolTip("Birden fazla port virgülle ayrılır: COM3,COM4")
@@ -207,6 +211,9 @@ class GroundStation(QMainWindow):
         top.addWidget(self.port_edit, 1)
         top.addWidget(self.connect_btn)
         top.addWidget(self.port_label)
+        self.open_btn = QPushButton("Kayıt Aç")
+        self.open_btn.clicked.connect(self.choose_recording)
+        top.addWidget(self.open_btn)
 
         notice = QLabel(f"Paket sözleşmesi: {c.CONTRACT_STATUS}")
         notice.setStyleSheet(f"background: {YELLOW}; color: black; padding: 3px;")
@@ -293,6 +300,42 @@ class GroundStation(QMainWindow):
             panel.show_off(self.last_fixes.get(source))
         self.refresh()
 
+    # ---- geçmiş kayıt
+    def choose_recording(self):
+        directory = QFileDialog.getExistingDirectory(self, "Oturum klasörünü seç", self.log_dir)
+        if directory:
+            self.open_recording(directory)
+
+    def open_recording(self, directory):
+        self.open_btn.setEnabled(False)
+        self.open_btn.setText("Okunuyor...")
+        self.loader = LoadThread(directory)
+        self.loader.loaded.connect(self._recording_loaded)
+        self.loader.failed.connect(lambda error: self._log_error(f"{directory}: {error}"))
+        self.loader.finished.connect(self._loading_finished)
+        self.loader.start()
+
+    def _recording_loaded(self, recording):
+        if recording.problems:
+            first = recording.problems[0]
+            self._log_error(f"{recording.dir}: {len(recording.problems)} sorun, ilki {first.file} {first.code}")
+        self.log_windows = [w for w in self.log_windows if w.isVisible()]      # kapatılanları bırak
+        window = LogWindow(recording)
+        self.log_windows.append(window)
+        window.show()
+
+    def _log_error(self, detail):
+        """Canlı oturum varsa onun olay kaydına, yoksa sadece ekrana yazar."""
+        event = ("WARNING", "APP", "LOG_READ_ERROR", detail)
+        if self.station is not None:
+            self.station.event(*event)
+        else:
+            self._add_events([(datetime.now().isoformat(timespec="milliseconds"), *event)])
+
+    def _loading_finished(self):
+        self.open_btn.setEnabled(True)
+        self.open_btn.setText("Kayıt Aç")
+
     # ---- ekran
     def refresh(self):
         if self.station is None:
@@ -330,6 +373,10 @@ class GroundStation(QMainWindow):
     def closeEvent(self, event):
         if self.station is not None:
             self.stop_session("Program kapatıldı")
+        if self.loader is not None:
+            self.loader.wait()                          # çalışan thread silinirse program çöker
+        for window in self.log_windows:
+            window.close()
         super().closeEvent(event)
 
 
