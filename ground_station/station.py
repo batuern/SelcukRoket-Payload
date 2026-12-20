@@ -22,11 +22,18 @@ NO_DATA, LIVE, STALE, FAULT, OFF = "VERİ YOK", "CANLI", "ESKİ", "HATA", "BAĞL
 RECORDED = "KAYIT"             # geçmiş kayıt penceresinde
 
 
+class PcClock:
+    """Canlı oturumun saati. Tekrar oynatmada yerine replay.ReplayClock gelir."""
+    now = staticmethod(time.monotonic)
+    iso = staticmethod(now_iso)
+
+
 class Station:
-    def __init__(self, ports, log_root="logs", last_fixes=None, now=None):
+    def __init__(self, ports, log_root="logs", last_fixes=None, now=None, clock=PcClock):
         """OSError fırlatabilir: kayıt klasörü açılamadıysa oturum başlamaz."""
         self._lock = threading.RLock()
-        self.started = time.monotonic() if now is None else now
+        self.clock = clock
+        self.started = clock.now() if now is None else now
         self.closed = False
         self.disk_error = None
         self.session = SessionLog(log_root, {"ports": list(ports), "baud": c.BAUD})
@@ -44,8 +51,8 @@ class Station:
     # ---- okuma thread'i çağırır
     def feed(self, port, data, now=None, iso=None):
         """Porttan gelen baytlar. Zaman verilmezse şu an."""
-        now = time.monotonic() if now is None else now
-        iso = iso or now_iso()
+        now = self.clock.now() if now is None else now
+        iso = iso or self.clock.iso()
         with self._lock:
             if not self.closed:
                 self._handle(port, self._buffers[port].feed(data), now, iso)
@@ -96,14 +103,14 @@ class Station:
             if self.closed:
                 return
             was, self.ports[port] = self.ports[port], error
-            self._handle(port, self._buffers[port].finish(), time.monotonic(), now_iso())
+            self._handle(port, self._buffers[port].finish(), self.clock.now(), self.clock.iso())
             if was is True:
                 self.event("ERROR", "SERIAL", "PORT_LOST", f"{port}: {error}")
             elif was is None:
                 self.event("ERROR", "SERIAL", "PORT_OPEN_FAILED", f"{port}: {error}. Yeniden deneniyor")
 
     def tick(self, now=None):
-        now = time.monotonic() if now is None else now
+        now = self.clock.now() if now is None else now
         with self._lock:
             if not self.closed:
                 for tracker in self.trackers.values():
@@ -112,7 +119,7 @@ class Station:
     # ---- olaylar ve disk
     def event(self, level, source, event, detail=""):
         with self._lock:
-            iso = now_iso()
+            iso = self.clock.iso()
             self._events.append((iso, level, source, event, detail))
             del self._events[:-2000]                   # arayüz donarsa bellek büyümesin (dosyada hepsi var)
             self._write(self.session.event, iso, level, source, event, detail)
@@ -150,7 +157,7 @@ class Station:
     def snapshot(self, now=None):
         """Ekranın ihtiyacı olan her şey, tek seferde ve tutarlı."""
         with self._lock:
-            now = time.monotonic() if now is None else now
+            now = self.clock.now() if now is None else now
             return {
                 "elapsed": now - self.started, "dir": self.session.dir, "rows": dict(self.session.rows),
                 "last_write": self.session.last_write, "disk_error": self.disk_error,
@@ -159,9 +166,10 @@ class Station:
             }
 
     def _source(self, t, now):
-        fresh = t.fresh(now)
+        state = self._state(t)
+        fresh = t.fresh(now) and state != FAULT        # port koptuysa süre dolmasını bekleme: veri canlı değil
         return {
-            "state": self._state(t), "data": t.data, "fresh": fresh,
+            "state": state, "data": t.data, "fresh": fresh,
             "returning": t.link_ok is False and fresh,
             "age": None if t.last_at is None else now - t.last_at,
             "first_after": None if t.first_at is None else t.first_at - self.started,
@@ -188,7 +196,7 @@ class Station:
             if self.closed:
                 return None
             for port, buffer in self._buffers.items():  # yarım çerçeve ham kayda girer, hata sayılmaz
-                self._handle(port, buffer.finish(), time.monotonic(), now_iso(), count_bad=False)
+                self._handle(port, buffer.finish(), self.clock.now(), self.clock.iso(), count_bad=False)
             stats = {name: {"packets": t.packets, "lost": t.lost, "duplicates": t.duplicates,
                             "restarts": t.restarts, "time_wraps": t.wraps}
                      for name, t in self.trackers.items()}

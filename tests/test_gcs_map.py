@@ -77,13 +77,18 @@ def window(tmp_path):
 
 def attach(window, tmp_path, seconds, **options):
     """Uçuşun ilk `seconds` saniyesini şimdi bitmiş gibi oynatıp ekrana bağlar (port açmadan)."""
-    start = time.monotonic() - seconds
-    station = st.Station(["A"], str(tmp_path), now=start)
-    station.port_up("A")
+    port = window.port_edit.text()
+    end = time.monotonic()
+    start = end - seconds
+
+    class Frozen(st.PcClock):                          # saat durur: bilgisayar yavaşsa veri test sırasında eskimesin
+        now = staticmethod(lambda: end)
+    station = st.Station([port], str(tmp_path), now=start, clock=Frozen)
+    station.port_up(port)
     for t, _, raw in stream_events(rng=random.Random(1), **options):
         if t > seconds:
             break
-        station.feed("A", raw, now=start + t)
+        station.feed(port, raw, now=start + t)
         station.tick(start + t)
     window.station = station
     window.refresh()

@@ -83,7 +83,7 @@ class JudgeWindow(QWidget):
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Hakem Ekranı")
-        self.notice = QLabel("SİMÜLATÖR VERİSİ, GERÇEK UÇUŞ DEĞİL")
+        self.notice = QLabel()
         self.notice.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.notice.setStyleSheet(f"background: {YELLOW}; color: black; font-size: 24px; font-weight: bold; padding: 6px;")
         self.notice.hide()
@@ -117,8 +117,10 @@ class JudgeWindow(QWidget):
             self.showNormal()
             self.resize(1100, 700)
 
-    def update_view(self, infos, elapsed, simulated):
-        self.notice.setVisible(simulated)
+    def update_view(self, infos, elapsed, notice):
+        """notice: gerçek ve canlı olmayan veri için uyarı yazısı, yoksa boş."""
+        self.notice.setText(notice)
+        self.notice.setVisible(bool(notice))
         for source, panel in self.panels.items():
             panel.show_info(infos[source])
         session = "Yer istasyonu bağlı değil" if elapsed is None else f"Bağlantı süresi {duration(elapsed)}"

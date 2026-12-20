@@ -201,6 +201,16 @@ def test_port_fault_only_affects_its_own_source(tmp_path):
     b.station.close("bitti")
 
 
+def test_lost_port_is_not_shown_as_fresh_on_the_pad(bench):
+    """Rampada zaman aşımı 6 sn: kablo çıkınca eski değerler o süre boyunca canlı görünmemeli."""
+    bench.station.port_up("A")
+    bench.send(gy(0, status=PAD))
+    assert bench.source(c.PAYLOAD)["fresh"]
+    bench.station.port_down("A", "kablo")
+    info = bench.source(c.PAYLOAD)
+    assert info["state"] == st.FAULT and not info["fresh"]
+
+
 def test_disk_error_does_not_stop_the_display(bench, monkeypatch):
     def full(*args):
         raise OSError("disk dolu")

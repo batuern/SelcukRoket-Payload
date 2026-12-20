@@ -9,6 +9,7 @@ okuma tarafında (station.py) yapılır, ekran donsa da devam eder.
 """
 import argparse
 import sys
+import tempfile
 import time
 from collections import deque
 from datetime import datetime
@@ -28,6 +29,7 @@ from ground_station.gui.log_window import LoadThread, LogWindow
 from ground_station.gui.map_view import MapView
 from ground_station.gui.style import (BADGE_COLORS, EMPTY, GREEN, GREY, OLD_INK, ORANGE, RED, TITLES, YELLOW, active_bits,
                                       badge_text, duration, paint, position_is_live, set_label)
+from ground_station.replay import ReplayReader, prepare
 from ground_station.serial_reader import PortReader
 from ground_station.session_logging.series import is_gap
 
@@ -172,6 +174,8 @@ class GroundStation(QMainWindow):
         self.log_dir = log_dir
         self.station = None                             # Bağlan'da açılır, Kes'te kapanır
         self.readers = []
+        self.replay = None                              # tekrar oynatma sürüyorsa ReplayReader
+        self.replay_dir = None                          # onun geçici kayıt klasörü
         self.rows = {source: deque() for source in st.SOURCES}      # grafiğin son CHART_S saniyesi
         self.tracks = {source: geo.Track() for source in st.SOURCES}    # haritadaki iz (bütün oturum)
         self.last_rows = {}                             # kaynak -> son satır (izde kesintiyi bulmak için)
@@ -195,6 +199,8 @@ class GroundStation(QMainWindow):
         menu = QMenu(self.open_btn)
         menu.addAction("Oturum klasörü...", self.choose_recording)
         menu.addAction("Dışa aktarılmış CSV...", self.choose_csv)
+        menu.addSeparator()
+        menu.addAction("Tekrar oynat...", self.choose_replay)
         self.open_btn.setMenu(menu)
         top.addWidget(self.open_btn)
         self.judge_btn = QPushButton("Hakem Ekranı")
@@ -203,6 +209,8 @@ class GroundStation(QMainWindow):
 
         notice = QLabel(f"Paket sözleşmesi: {c.CONTRACT_STATUS}")
         notice.setStyleSheet(f"background: {YELLOW}; color: black; padding: 3px;")
+
+        self.replay_bar = self._make_replay_bar()
 
         self.panels = {source: SourcePanel(source) for source in st.SOURCES}
         sources = QHBoxLayout()
@@ -216,6 +224,7 @@ class GroundStation(QMainWindow):
         root = QVBoxLayout()
         root.addLayout(top)
         root.addWidget(notice)
+        root.addWidget(self.replay_bar)
         values = QWidget()
         values.setLayout(sources)
         self.charts = Charts(interactive=False)
@@ -274,16 +283,19 @@ class GroundStation(QMainWindow):
         except OSError as e:
             self.statusBar().showMessage(f"KAYIT KLASÖRÜ AÇILAMADI, bağlanılmadı: {e}")
             return
-        for rows in self.rows.values():
-            rows.clear()
-        self.tracks = {source: geo.Track() for source in st.SOURCES}
-        self.last_rows.clear()
+        self._clear_rows()
         self.readers = [PortReader(port, self.station) for port in ports]
         for reader in self.readers:
             reader.start()
         self.connect_btn.setText("Kes")
         self.port_edit.setEnabled(False)
         self.refresh()
+
+    def _clear_rows(self):
+        for rows in self.rows.values():
+            rows.clear()
+        self.tracks = {source: geo.Track() for source in st.SOURCES}
+        self.last_rows.clear()
 
     def stop_session(self, reason):
         for reader in self.readers:
@@ -292,15 +304,98 @@ class GroundStation(QMainWindow):
             reader.join(timeout=3)                      # takılan sürücü programı kilitlemesin
         station, self.station, self.readers = self.station, None, []
         error = station.close(reason)
-        self.last_fixes = {name: t.last_fix for name, t in station.trackers.items() if t.last_fix}
         self._add_events(station.take_events())
-        self.statusBar().showMessage(f"KAYIT TAM KAPATILAMADI ({error}): {station.session.dir}" if error
-                                     else f"Kayıt kapandı: {station.session.dir}")
+        if self.replay is not None:
+            self._end_replay()
+        else:
+            self.last_fixes = {name: t.last_fix for name, t in station.trackers.items() if t.last_fix}
+            self.statusBar().showMessage(f"KAYIT TAM KAPATILAMADI ({error}): {station.session.dir}" if error
+                                         else f"Kayıt kapandı: {station.session.dir}")
         self.connect_btn.setText("Bağlan")
         self.port_edit.setEnabled(True)
         for source, panel in self.panels.items():
             panel.show_off(self.last_fixes.get(source))
         self.refresh()
+
+    # ---- tekrar oynatma
+    def _make_replay_bar(self):
+        bar = QWidget()
+        bar.setStyleSheet(f"background: {ORANGE}; color: white; font-weight: bold;")
+        button_style = "background: #2d2d2d; color: white; font-weight: bold; padding: 5px 14px; border-radius: 4px;"
+        self.replay_label = QLabel()
+        self.pause_btn = QPushButton()
+        self.pause_btn.clicked.connect(self.toggle_pause)
+        step = QPushButton("Sonraki paket")
+        step.clicked.connect(lambda: self.replay.step())
+        self.speed_btn = QPushButton()
+        self.speed_btn.setToolTip("Gerçek hız (1x) ile 5 kat hızlı arasında geçer")
+        self.speed_btn.clicked.connect(self.toggle_speed)
+        layout = QHBoxLayout(bar)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.addWidget(self.replay_label, 1)
+        for button in (self.pause_btn, step, self.speed_btn):
+            button.setStyleSheet(button_style)
+            layout.addWidget(button)
+        bar.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        bar.hide()
+        return bar
+
+    def choose_replay(self):
+        if self.station is not None:
+            self.statusBar().showMessage("Önce Kes'e bas: canlı veri varken kayıt oynatılmaz", 5000)
+            return
+        directory = QFileDialog.getExistingDirectory(self, "Oynatılacak oturum klasörünü seç", self.log_dir)
+        if directory:
+            self.open_recording(directory, self.start_replay)
+
+    def start_replay(self, recording, speed=1.0):
+        """Kaydı canlı veriyle aynı koddan geçirir. Geçici klasöre yazar: logs/ içine sahte uçuş karışmaz,
+        eski konum da canlı oturuma taşınmaz."""
+        self._report_problems(recording)
+        if self.station is not None:                    # kayıt okunurken Bağlan'a basılmış
+            self._log_error("canlı oturum açık, kayıt oynatılmadı")
+            return
+        try:
+            ports, items, clock = prepare(recording)
+            self.replay_dir = tempfile.TemporaryDirectory(prefix="gcs_tekrar_", ignore_cleanup_errors=True)
+            self.station = st.Station(ports, self.replay_dir.name, clock=clock)
+        except (ValueError, OSError) as e:
+            self._log_error(f"{recording.path}: {e}")
+            return
+        self._clear_rows()
+        self.station.take_events()                      # geçici klasörün SESSION_START'ı ekranda kafa karıştırır
+        self.replay = ReplayReader(self.station, items, clock, speed)
+        self.replay_path = recording.path
+        self.readers = [self.replay]
+        self.replay.start()
+        self.connect_btn.setText("Oynatmayı Bitir")
+        self.port_edit.setEnabled(False)
+        self.replay_bar.show()
+        self.refresh()
+
+    def _end_replay(self):
+        self.replay = None
+        self.replay_dir.cleanup()
+        self._clear_rows()                              # eski uçuşun izi boş ekranda canlı sanılmasın
+        self.replay_bar.hide()
+        self.statusBar().showMessage("Tekrar oynatma bitti")
+
+    def toggle_pause(self):
+        self.replay.paused = not self.replay.paused
+        self.refresh()
+
+    def toggle_speed(self):
+        self.replay.speed = 5.0 if self.replay.speed == 1.0 else 1.0
+        self.refresh()
+
+    def _refresh_replay(self, elapsed):
+        replay = self.replay
+        state = (f"DURDU: {replay.error}" if replay.error else "kayıt bitti" if replay.finished
+                 else "duraklatıldı" if replay.paused else "oynuyor")
+        set_label(self.replay_label, f"TEKRAR OYNATMA, CANLI DEĞİL  •  {state}  •  {elapsed:.1f} / {replay.duration:.1f} sn"
+                  f"  •  kayıt saati {replay.clock.iso()[:19].replace('T', ' ')}", "font-size: 17px;")
+        self.pause_btn.setText("Devam" if replay.paused else "Duraklat")
+        self.speed_btn.setText(f"Hız: {replay.speed:.0f}x")
 
     # ---- hakem ekranı
     def toggle_judge(self):
@@ -319,8 +414,13 @@ class GroundStation(QMainWindow):
         self.judge_btn.setText("Hakem Ekranını Kapat" if visible else "Hakem Ekranı")
         if visible:
             running = self.station is not None
-            simulated = "://" in self.port_edit.text()  # socket://... = simülatör, COM3 = gerçek alıcı
-            self.judge.update_view(self.infos(), self.station.snapshot()["elapsed"] if running else None, simulated)
+            ports = list(self.station.ports) if running else [self.port_edit.text()]
+            simulated = any("://" in port for port in ports)    # socket://... = simülatör, COM3 = gerçek alıcı
+            if self.replay is not None:
+                notice = "TEKRAR OYNATMA, CANLI DEĞİL" + (" (SİMÜLATÖR KAYDI)" if simulated else "")
+            else:
+                notice = "SİMÜLATÖR VERİSİ, GERÇEK UÇUŞ DEĞİL" if simulated else ""
+            self.judge.update_view(self.infos(), self.station.snapshot()["elapsed"] if running else None, notice)
 
     def infos(self):
         """Kaynakların durumu. Bağlı değilken sadece son geçerli konum kalır."""
@@ -344,19 +444,23 @@ class GroundStation(QMainWindow):
         if path:
             self.open_recording(path)
 
-    def open_recording(self, directory):
+    def open_recording(self, directory, then=None):
+        """then(kayıt): okununca ne yapılsın. Verilmezse kayıt penceresi açılır."""
         self.open_btn.setEnabled(False)
         self.open_btn.setText("Okunuyor...")
         self.loader = LoadThread(directory)
-        self.loader.loaded.connect(self._recording_loaded)
+        self.loader.loaded.connect(then or self._recording_loaded)
         self.loader.failed.connect(lambda error: self._log_error(f"{directory}: {error}"))
         self.loader.finished.connect(self._loading_finished)
         self.loader.start()
 
-    def _recording_loaded(self, recording):
+    def _report_problems(self, recording):
         if recording.problems:
             first = recording.problems[0]
             self._log_error(f"{recording.path}: {len(recording.problems)} sorun, ilki {first.file} {first.code}")
+
+    def _recording_loaded(self, recording):
+        self._report_problems(recording)
         self.log_windows = [w for w in self.log_windows if w.isVisible()]      # kapatılanları bırak
         window = LogWindow(recording, self.map.station)
         self.log_windows.append(window)
@@ -395,7 +499,10 @@ class GroundStation(QMainWindow):
             panel.show_source(snap["sources"][source], snap)
         failed = [port for port, status in snap["ports"].items() if isinstance(status, str)]
         waiting = [port for port, status in snap["ports"].items() if status is None]
-        if failed:
+        if self.replay is not None:
+            self._refresh_replay(snap["elapsed"])
+            paint(self.port_label, ORANGE, "TEKRAR OYNATMA")
+        elif failed:
             paint(self.port_label, RED, "PORT HATASI: " + ", ".join(failed))
         elif waiting:
             paint(self.port_label, GREY, "AÇILIYOR: " + ", ".join(waiting))
@@ -405,6 +512,8 @@ class GroundStation(QMainWindow):
         self.bad_label.setText(f"Geçersiz çerçeve: {bad}")
         if snap["disk_error"]:
             self.statusBar().showMessage(f"DİSKE YAZILAMIYOR: {snap['disk_error']}")
+        elif self.replay is not None:
+            self.statusBar().showMessage(f"Oynatılan kayıt: {self.replay_path}")
         else:
             self.statusBar().showMessage(f"● KAYIT: {snap['dir']}  |  oturum {duration(snap['elapsed'])}  |  "
                                          f"son yazma {(snap['last_write'] or '')[11:19]}")
@@ -420,7 +529,7 @@ class GroundStation(QMainWindow):
 
     def _add_events(self, events):
         for iso, level, source, event, detail in events:
-            item = QListWidgetItem(f"{iso[11:19]}  [{level}]  {source}  {event}  {detail}")
+            item = QListWidgetItem(f"{"TEKRAR  " if self.replay else ""}{iso[11:19]}  [{level}]  {source}  {event}  {detail}")
             if level != "INFO":
                 item.setForeground(QColor(RED if level == "ERROR" else ORANGE))
             self.events.insertItem(0, item)

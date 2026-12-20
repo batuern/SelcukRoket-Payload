@@ -32,6 +32,8 @@ python -m pytest tests                                    # testler (pip install
 | `session_logging/session_log.py` | Oturum kaydı |
 | `session_logging/log_reader.py` | Kayıt klasörünü geri okur, dosya sorunlarını satır no + sebep ile listeler |
 | `session_logging/series.py` | Grafik serileri (kesintide çizgi kopar) ve CSV dışa aktarma |
+| `session_logging/rate_report.py` | Kayıt sıklığı raporu: evre başına Hz, kayıp, en uzun boşluk |
+| `replay.py` | Kaydı canlı veriyle aynı koddan geçirerek tekrar oynatır |
 | `geo.py` | Mesafe, yön, harita koordinatı, uçuş izi |
 | `gui/map_view.py` | İnternetsiz harita |
 | `gui/judge_window.py` | Hakem ekranı (ikinci monitör) |
@@ -41,7 +43,7 @@ python -m pytest tests                                    # testler (pip install
 | `gui/gcs_app.py` | Ekran. 200 ms'de bir `station.py`'ye bakıp çizer |
 | `tools/telemetry_sim.py` | İki kaynağı da taklit eden simülatör, hata senaryoları dosyanın başında |
 
-Belgeler: [kavram notu](docs/kavram_notu.md), [üç kaynak ayrımı](docs/uc_kaynak_ayrimi.md), [hakem ekranı ihtiyaçları](docs/hakem_ekrani_ihtiyaclari.md)
+Belgeler: [kavram notu](docs/kavram_notu.md), [üç kaynak ayrımı](docs/uc_kaynak_ayrimi.md), [hakem ekranı ihtiyaçları](docs/hakem_ekrani_ihtiyaclari.md), [test raporu](docs/test_raporu_rev04.md)
 
 ![Görev yükü kesintisi](docs/img/gy_kesinti.png)
 
@@ -109,6 +111,15 @@ Bozuk dosyada program durmaz: sağlam satırlar okunur, bozuk değer tahmin edil
 ![Harita: görev yükünün GPS'i 4 saniyedir yok](docs/img/harita.png)
 ![Hakem ekranı](docs/img/hakem_ekrani.png)
 
+## Tekrar oynatma ve kayıt sıklığı
+- "Kayıt Aç" → "Tekrar oynat..." → oturum klasörü. 1x ya da 5x hız, duraklatma, "Sonraki paket" ile adım adım.
+- Baytlar canlı veriyle aynı koddan geçer, sadece saat kaydın saatidir. Sonuç canlıyla aynıdır (test raporu, satır 15).
+- Canlı bağlantı açıkken oynatılmaz. Ekranda ve hakem ekranında "TEKRAR OYNATMA, CANLI DEĞİL" yazar.
+- `logs/` içine yazmaz, eski konum canlı oturuma taşınmaz. İleri sarma yok.
+- Kayıt sıklığı raporu: `python -m ground_station.session_logging.rate_report logs/<oturum>`
+
+![Tekrar oynatma](docs/img/test_15_tekrar_oynatma.png)
+
 ## Bilinen eksikler ve varsayımlar
 - İkinci monitör gerçekten takılıp denenmedi.
 - Halime (BMP581) ve Elif (NMEA/UBX) kayıtları henüz okunmuyor: örnek dosya bekleniyor.
@@ -118,4 +129,4 @@ Bozuk dosyada program durmaz: sağlam satırlar okunur, bozuk değer tahmin edil
 - Görev yükü tam 5 Hz gönderdiği için tek paket kaybı bile şartname sınırının altına düşürür. Telsiz hızında pay gerekli.
 - Ö-UKB paketinde "yere indi" biti yok. İnişten sonra 0.5 Hz'e düşünce 1 sn'lik eşik yüzünden ESKİ görünür.
 - Sıcaklık iki pakette de yok, görev yükünde basınç da yok. 17 baytlık bilimsel verinin içeriği belli değil, ham yazılıyor.
-- Sky Logic okunmuyor. Tekrar oynatma sıradaki görev.
+- Sky Logic okunmuyor.
