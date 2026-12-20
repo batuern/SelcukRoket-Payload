@@ -16,6 +16,7 @@ from ground_station import contract as c
 from ground_station import serial_reader
 from ground_station import station as st
 from ground_station.gui.gcs_app import GroundStation
+from ground_station.gui.style import OLD_INK
 from ground_station.tools.telemetry_sim import frame, oukb_packet, payload_packet
 
 app = QApplication.instance() or QApplication([])
@@ -108,7 +109,7 @@ def test_muted_source_goes_stale_alone(start):
     wait(2)
     assert badge(w, c.PAYLOAD).startswith(st.STALE) and badge(w, c.OUKB) == st.LIVE
     assert text(w, c.PAYLOAD, "batt_v") == "12.0 V"                  # eski değer duruyor ama gri
-    assert "#757575" in w.panels[c.PAYLOAD].labels["batt_v"].styleSheet()
+    assert OLD_INK in w.panels[c.PAYLOAD].labels["batt_v"].styleSheet()
     assert "PAYLOAD  LINK_LOST" in shown_events(w) and "OUKB  LINK_LOST" not in shown_events(w)
 
 

@@ -72,10 +72,11 @@ def flight(t):
     return start - speed * (t - CHUTE), -speed
 
 
-def position(t, drift):
-    """Uçuş sırasında rampadan uzaklaşır, inince durur."""
-    moving = min(max(t - LAUNCH, 0), LANDING - LAUNCH)
-    return PAD_LAT + drift * moving, PAD_LON + drift * 0.8 * moving
+def position(t, east_drift):
+    """Ayrılmaya kadar iki araç birlikte, sonra her biri kendi rüzgarıyla (east_drift) sürüklenir. İnince durur."""
+    together = min(max(t - LAUNCH, 0), APOGEE - LAUNCH)
+    apart = min(max(t - APOGEE, 0), LANDING - APOGEE)
+    return PAD_LAT + 3e-5 * (together + apart), PAD_LON + 2e-5 * together + east_drift * apart
 
 
 def status_bits(t, starts):
@@ -85,7 +86,7 @@ def status_bits(t, starts):
 
 def oukb_frame(t, i, rng):
     alt, speed = flight(t)
-    lat, lon = position(t, 2e-5)
+    lat, lon = position(t, 1e-5)
     status = status_bits(t, ((0, LAUNCH), (1, LAUNCH + 5), (2, LAUNCH + 8), (4, APOGEE), (5, APOGEE),
                              (6, 115), (7, 115)))
     packet = oukb_packet(i, round(t * 10), status, PAD_M + alt, speed,
@@ -96,7 +97,7 @@ def oukb_frame(t, i, rng):
 
 def payload_frame(t, i, rng, hatali):
     alt, _ = flight(t)
-    lat, lon = position(t, 3e-5)
+    lat, lon = position(t, 6e-5)
     status = status_bits(t, ((0, 0), (5, 0), (1, LAUNCH), (2, APOGEE), (3, CHUTE), (4, LANDING), (6, APOGEE)))
     sats, fix, batt, first_tick = 12, 2, 12.0 - t / 300, 0
     if hatali:

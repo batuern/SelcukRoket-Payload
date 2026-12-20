@@ -9,9 +9,12 @@ from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QDoubleSpinBox, QFi
                                QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QTabWidget,
                                QVBoxLayout, QWidget)
 
+from ground_station import geo
+from ground_station import station as st
 from ground_station.gui.charts import NAMES, Charts
+from ground_station.gui.map_view import MapView
 from ground_station.session_logging.log_reader import read_recording, summary
-from ground_station.session_logging.series import export_csv
+from ground_station.session_logging.series import export_csv, is_gap
 from ground_station.session_logging.session_log import CSV_NAMES
 
 COLORS = {"ERROR": "#c62828", "WARNING": "#ef6c00"}
@@ -54,7 +57,8 @@ def add_row(table, values, color=None):
 
 
 class LogWindow(QWidget):
-    def __init__(self, recording):
+    def __init__(self, recording, station=None):
+        """station: yer istasyonunun konumu (haritada mesafe için) ya da None."""
         super().__init__()
         self.recording = rec = recording
         self.setWindowTitle(f"Kayıt: {rec.path}")
@@ -96,12 +100,31 @@ class LogWindow(QWidget):
         self.full_range = (min(times), max(times)) if times else (0, 1)
         self.charts.show_range(*self.full_range)
 
+        self.map = MapView(station)
+        self.map.update_map(*self._positions())
+
         tabs = QTabWidget()
         tabs.addTab(overview, "Özet ve dosya sorunları")
         tabs.addTab(self.charts, "Grafikler")
+        tabs.addTab(self.map, "Harita")
         root = QVBoxLayout(self)
         root.addWidget(tabs)
         root.addLayout(self._export_bar())
+
+    def _positions(self):
+        """Haritanın istediği biçimde iz ve son geçerli konum. Yaş, kaydın SONUNA göredir."""
+        infos, tracks = {}, {}
+        for source, rows in self.recording.rows.items():
+            track, fix, previous = geo.Track(), None, None
+            for row in rows:
+                track.add(row, previous is not None and is_gap(previous, row))
+                if row["valid_fix"] and row["lat"] is not None and row["lon"] is not None:
+                    fix = (row["lat"], row["lon"], row["gps_alt_m"], row["pc_time_iso"] or "", row["pc_mono_s"])
+                previous = row
+            tracks[source] = track
+            infos[source] = {"state": st.RECORDED, "data": None, "fresh": False, "returning": False, "age": None,
+                             "last_fix": fix, "fix_age": None if fix is None else self.full_range[1] - fix[4]}
+        return infos, tracks
 
     # ---- CSV dışa aktarma
     def _export_bar(self):

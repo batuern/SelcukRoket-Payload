@@ -9,6 +9,7 @@ okuma tarafında (station.py) yapılır, ekran donsa da devam eder.
 """
 import argparse
 import sys
+import time
 from collections import deque
 from datetime import datetime
 
@@ -19,21 +20,23 @@ from PySide6.QtWidgets import (QApplication, QFileDialog, QGridLayout, QGroupBox
                                QVBoxLayout, QWidget)
 
 from ground_station import contract as c
+from ground_station import geo
 from ground_station import station as st
 from ground_station.gui.charts import Charts
+from ground_station.gui.judge_window import JudgeWindow
 from ground_station.gui.log_window import LoadThread, LogWindow
+from ground_station.gui.map_view import MapView
+from ground_station.gui.style import (BADGE_COLORS, EMPTY, GREEN, GREY, OLD_INK, ORANGE, RED, TITLES, YELLOW, active_bits,
+                                      badge_text, duration, paint, position_is_live, set_label)
 from ground_station.serial_reader import PortReader
+from ground_station.session_logging.series import is_gap
 
-GREEN, YELLOW, ORANGE, RED, GREY = "#2e7d32", "#f9a825", "#ef6c00", "#c62828", "#757575"
-BADGE_COLORS = {st.LIVE: GREEN, st.STALE: ORANGE, st.FAULT: RED, st.NO_DATA: GREY, st.OFF: GREY}
 VALUE = "font-size: 17px; font-weight: bold;"
-OLD = VALUE + f"color: {GREY};"                  # eski ya da olmayan değer
+OLD = VALUE + f"color: {OLD_INK};"                  # eski ya da olmayan değer
 ALARM = VALUE + f"color: white; background: {RED};"
-EMPTY = "—"
 NOT_IN_PACKET = "pakette yok"
 CHART_S = 600                                    # canlı grafik son 10 dakikayı gösterir
 
-TITLES = {c.OUKB: "ÖZGÜN UKB", c.PAYLOAD: "GÖREV YÜKÜ", c.SKYLOGIC: "SKY LOGIC V2"}
 # (anahtar, etiket, biçim). Biçim None ise değer _special() içinde hazırlanır.
 LINK_FIELDS = [("age", "Veri yaşı", None), ("rate", "Paket hızı", None), ("lost", "Kayıp paket", None),
                ("signal", "RSSI / SNR", None), ("first", "İlk paket", None), ("rows", "Kayıt", None)]
@@ -49,35 +52,6 @@ FIELDS = {
         ("pressure", "Basınç", None), ("temperature", "Sıcaklık", None), ("batt_v", "Batarya", "{:.1f} V"),
         ("sd", "Yükteki SD kaydı", None), ("science", "Bilimsel veri (ham)", None), ("bits", "Durum", None)],
 }
-
-
-def set_label(label, text, style):
-    """Sadece değiştiyse günceller (stil hesaplamak pahalı, 200 ms'de bir çağrılıyor)."""
-    if label.text() != text:
-        label.setText(text)
-    if label.styleSheet() != style:
-        label.setStyleSheet(style)
-
-
-def paint(label, color, text):
-    set_label(label, text, f"color: white; background: {color}; padding: 5px; font-size: 17px; font-weight: bold;")
-
-
-def duration(seconds):
-    """Okunaklı süre: 0.4 sn, 35 sn, 12 dk 05 sn, 2 sa 03 dk."""
-    if seconds < 10:
-        return f"{seconds:.1f} sn"
-    if seconds < 60:
-        return f"{seconds:.0f} sn"
-    if seconds < 3600:
-        return f"{seconds // 60:.0f} dk {seconds % 60:02.0f} sn"
-    return f"{seconds // 3600:.0f} sa {seconds % 3600 // 60:02.0f} dk"
-
-
-def active_bits(source, status):
-    names = c.PAYLOAD_BITS if source == c.PAYLOAD else c.OUKB_BITS
-    skip = (0, 5, 7) if source == c.PAYLOAD else ()     # bunların kendi satırı var
-    return [name for bit, name in names.items() if status & (1 << bit) and bit not in skip]
 
 
 class SourcePanel(QGroupBox):
@@ -118,9 +92,7 @@ class SourcePanel(QGroupBox):
             set_label(self.fix_label, f"{last_fix[0]:.6f}, {last_fix[1]:.6f}\nsaat {last_fix[3][11:19]}", OLD)
 
     def show_source(self, info, snap):
-        text = info["state"]
-        if info["state"] == st.STALE:
-            text += "  •  veri dönüyor" if info["returning"] else f"  •  {duration(info['age'])}"
+        text = badge_text(info)
         late = info["state"] == st.NO_DATA and snap["elapsed"] > c.FIRST_PACKET_LIMIT_S
         paint(self.badge, RED if late else BADGE_COLORS[info["state"]], text + ("  •  2 dk geçti!" if late else ""))
 
@@ -188,8 +160,8 @@ class SourcePanel(QGroupBox):
             set_label(self.fix_label, EMPTY, OLD)
             return
         lat, lon, *_ = info["last_fix"]
-        live = info["fresh"] and info["data"]["valid_fix"]
-        set_label(self.fix_label, f"{lat:.6f}, {lon:.6f}\n{duration(info['fix_age'])} önce", VALUE if live else OLD)
+        set_label(self.fix_label, f"{lat:.6f}, {lon:.6f}\n{duration(info['fix_age'])} önce",
+                  VALUE if position_is_live(info) else OLD)
 
 
 class GroundStation(QMainWindow):
@@ -201,6 +173,9 @@ class GroundStation(QMainWindow):
         self.station = None                             # Bağlan'da açılır, Kes'te kapanır
         self.readers = []
         self.rows = {source: deque() for source in st.SOURCES}      # grafiğin son CHART_S saniyesi
+        self.tracks = {source: geo.Track() for source in st.SOURCES}    # haritadaki iz (bütün oturum)
+        self.last_rows = {}                             # kaynak -> son satır (izde kesintiyi bulmak için)
+        self.judge = None                               # hakem ekranı, ilk açılışta oluşur
         self.last_fixes = {}                            # oturumlar arası taşınır
         self.log_windows = []                           # açık kayıt pencereleri
         self.loader = None                              # kayıt okuyan thread
@@ -222,6 +197,9 @@ class GroundStation(QMainWindow):
         menu.addAction("Dışa aktarılmış CSV...", self.choose_csv)
         self.open_btn.setMenu(menu)
         top.addWidget(self.open_btn)
+        self.judge_btn = QPushButton("Hakem Ekranı")
+        self.judge_btn.clicked.connect(self.toggle_judge)
+        top.addWidget(self.judge_btn)
 
         notice = QLabel(f"Paket sözleşmesi: {c.CONTRACT_STATUS}")
         notice.setStyleSheet(f"background: {YELLOW}; color: black; padding: 3px;")
@@ -243,7 +221,9 @@ class GroundStation(QMainWindow):
         self.charts = Charts(interactive=False)
         self.tabs = QTabWidget()
         self.tabs.addTab(values, "Değerler")
+        self.map = MapView(geo.load_station(log_dir), lambda position: geo.save_station(self.log_dir, position))
         self.tabs.addTab(self.charts, "Grafikler (son 10 dk)")
+        self.tabs.addTab(self.map, "Harita")
         self.tabs.currentChanged.connect(self.refresh_charts)
         root.addWidget(self.tabs, 1)
         root.addWidget(self.bad_label)
@@ -296,6 +276,8 @@ class GroundStation(QMainWindow):
             return
         for rows in self.rows.values():
             rows.clear()
+        self.tracks = {source: geo.Track() for source in st.SOURCES}
+        self.last_rows.clear()
         self.readers = [PortReader(port, self.station) for port in ports]
         for reader in self.readers:
             reader.start()
@@ -319,6 +301,37 @@ class GroundStation(QMainWindow):
         for source, panel in self.panels.items():
             panel.show_off(self.last_fixes.get(source))
         self.refresh()
+
+    # ---- hakem ekranı
+    def toggle_judge(self):
+        if self.judge is None:
+            self.judge = JudgeWindow()
+        if self.judge.isVisible():
+            self.judge.hide()
+        elif not self.judge.open_on(self.screen(), QApplication.screens()):
+            self.statusBar().showMessage("İkinci monitör bulunamadı, hakem ekranı normal pencere olarak açıldı", 5000)
+        self._refresh_judge()
+
+    def _refresh_judge(self):
+        if self.judge is None:
+            return
+        visible = self.judge.isVisible()                # kullanıcı pencereyi X ile de kapatabilir
+        self.judge_btn.setText("Hakem Ekranını Kapat" if visible else "Hakem Ekranı")
+        if visible:
+            running = self.station is not None
+            simulated = "://" in self.port_edit.text()  # socket://... = simülatör, COM3 = gerçek alıcı
+            self.judge.update_view(self.infos(), self.station.snapshot()["elapsed"] if running else None, simulated)
+
+    def infos(self):
+        """Kaynakların durumu. Bağlı değilken sadece son geçerli konum kalır."""
+        if self.station is not None:
+            return self.station.snapshot()["sources"]
+        result = {}
+        for source in st.SOURCES:
+            fix = self.last_fixes.get(source)
+            result[source] = {"state": st.OFF, "data": None, "fresh": False, "returning": False, "age": None,
+                              "rate": None, "last_fix": fix, "fix_age": None if fix is None else time.monotonic() - fix[4]}
+        return result
 
     # ---- geçmiş kayıt
     def choose_recording(self):
@@ -345,7 +358,7 @@ class GroundStation(QMainWindow):
             first = recording.problems[0]
             self._log_error(f"{recording.path}: {len(recording.problems)} sorun, ilki {first.file} {first.code}")
         self.log_windows = [w for w in self.log_windows if w.isVisible()]      # kapatılanları bırak
-        window = LogWindow(recording)
+        window = LogWindow(recording, self.map.station)
         self.log_windows.append(window)
         window.show()
 
@@ -363,6 +376,7 @@ class GroundStation(QMainWindow):
 
     # ---- ekran
     def refresh(self):
+        self._refresh_judge()
         if self.station is None:
             paint(self.port_label, GREY, st.OFF)
             return
@@ -371,6 +385,10 @@ class GroundStation(QMainWindow):
         for source, new_rows in self.station.take_rows().items():
             rows = self.rows[source]
             rows.extend(new_rows)
+            for row in new_rows:
+                previous = self.last_rows.get(source)
+                self.tracks[source].add(row, previous is not None and is_gap(previous, row))
+                self.last_rows[source] = row
             while rows and rows[0]["pc_mono_s"] < snap["elapsed"] - CHART_S:
                 rows.popleft()
         for source, panel in self.panels.items():
@@ -392,7 +410,9 @@ class GroundStation(QMainWindow):
                                          f"son yazma {(snap['last_write'] or '')[11:19]}")
 
     def refresh_charts(self):
-        """Sadece grafik sekmesi açıkken çizer. Kes'ten sonra son görüntü kalır."""
+        """Sadece açık olan sekmeyi çizer. Kes'ten sonra grafikte son görüntü, haritada son konum kalır."""
+        if self.map.isVisible():
+            self.map.update_map(self.infos(), self.tracks)
         if self.station is not None and self.charts.isVisible():
             self.charts.set_rows(self.rows)
             now = self.station.snapshot()["elapsed"]
@@ -414,6 +434,8 @@ class GroundStation(QMainWindow):
             self.loader.wait()                          # çalışan thread silinirse program çöker
         for window in self.log_windows:
             window.close()
+        if self.judge is not None:
+            self.judge.close()
         super().closeEvent(event)
 
 

@@ -32,12 +32,16 @@ python -m pytest tests                                    # testler (pip install
 | `session_logging/session_log.py` | Oturum kaydı |
 | `session_logging/log_reader.py` | Kayıt klasörünü geri okur, dosya sorunlarını satır no + sebep ile listeler |
 | `session_logging/series.py` | Grafik serileri (kesintide çizgi kopar) ve CSV dışa aktarma |
+| `geo.py` | Mesafe, yön, harita koordinatı, uçuş izi |
+| `gui/map_view.py` | İnternetsiz harita |
+| `gui/judge_window.py` | Hakem ekranı (ikinci monitör) |
+| `gui/style.py` | Ortak renkler ve yazı biçimleri |
 | `gui/charts.py` | Altı grafik, canlı ekran ve eski kayıt ortak kullanır |
 | `gui/log_window.py` | Geçmiş kayıt penceresi: özet, dosya sorunları, grafikler, dışa aktarma |
 | `gui/gcs_app.py` | Ekran. 200 ms'de bir `station.py`'ye bakıp çizer |
 | `tools/telemetry_sim.py` | İki kaynağı da taklit eden simülatör, hata senaryoları dosyanın başında |
 
-Belgeler: [kavram notu](docs/kavram_notu.md), [üç kaynak ayrımı](docs/uc_kaynak_ayrimi.md)
+Belgeler: [kavram notu](docs/kavram_notu.md), [üç kaynak ayrımı](docs/uc_kaynak_ayrimi.md), [hakem ekranı ihtiyaçları](docs/hakem_ekrani_ihtiyaclari.md)
 
 ![Görev yükü kesintisi](docs/img/gy_kesinti.png)
 
@@ -94,7 +98,19 @@ Bozuk dosyada program durmaz: sağlam satırlar okunur, bozuk değer tahmin edil
 
 ![Eski kaydın grafikleri](docs/img/grafikler.png)
 
+## Harita ve hakem ekranı
+- **Harita** internet istemez: metre cinsinden doğu/kuzey düzlemi. Uydu görüntüsü yok.
+- Yer istasyonunun konumu elle girilir (`enlem, boylam`), `logs/yer_istasyonu.json`'da saklanır. Mesafe ve yön buna göre.
+- Yön gerçek kuzeye göredir, pusula birkaç derece farklı gösterir.
+- Konum geçersizse ya da veri eskiyse işaret çarpı olur, "SON KONUM, ... önce" yazar. İz o arada kopar.
+- "Kes"ten sonra son konum kalır. Program kapandıysa "Kayıt Aç" → "Harita" ile son konuma yine ulaşılır.
+- **Hakem ekranı** ikinci monitörde tam ekran açılır, sadece görüntüdür. Port `socket://` ise simülatör uyarısı gösterir.
+
+![Harita: görev yükünün GPS'i 4 saniyedir yok](docs/img/harita.png)
+![Hakem ekranı](docs/img/hakem_ekrani.png)
+
 ## Bilinen eksikler ve varsayımlar
+- İkinci monitör gerçekten takılıp denenmedi.
 - Halime (BMP581) ve Elif (NMEA/UBX) kayıtları henüz okunmuyor: örnek dosya bekleniyor.
 - Gerçek donanım, COM port, USB çekme ve saatler süren çalışma denenmedi. 5 Hz şartı gerçek bağlantıda ayrıca ölçülecek.
 - Kaynak kimlikleri (`0xA1`, `0xA2`) rehberdeki örnek değerler. Kart farklı gönderirse bütün paketler `BAD_SOURCE`
@@ -102,4 +118,4 @@ Bozuk dosyada program durmaz: sağlam satırlar okunur, bozuk değer tahmin edil
 - Görev yükü tam 5 Hz gönderdiği için tek paket kaybı bile şartname sınırının altına düşürür. Telsiz hızında pay gerekli.
 - Ö-UKB paketinde "yere indi" biti yok. İnişten sonra 0.5 Hz'e düşünce 1 sn'lik eşik yüzünden ESKİ görünür.
 - Sıcaklık iki pakette de yok, görev yükünde basınç da yok. 17 baytlık bilimsel verinin içeriği belli değil, ham yazılıyor.
-- Sky Logic okunmuyor. Harita, hakem ekranı ve tekrar oynatma sıradaki görevler.
+- Sky Logic okunmuyor. Tekrar oynatma sıradaki görev.

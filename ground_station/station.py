@@ -19,6 +19,7 @@ MAX_WAITING_ROWS = 12000       # 10 Hz'te 20 dakika
 
 # Ekrandaki durum rozetleri
 NO_DATA, LIVE, STALE, FAULT, OFF = "VERİ YOK", "CANLI", "ESKİ", "HATA", "BAĞLI DEĞİL"
+RECORDED = "KAYIT"             # geçmiş kayıt penceresinde
 
 
 class Station:
