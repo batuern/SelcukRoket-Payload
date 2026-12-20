@@ -1,34 +1,20 @@
-"""Bayt akışından çerçeve (frame) ayırma. Format: common/protocol/README.md
+"""Bayt akışından 45 baytlık seri çerçeveleri ayırır.
 
-    AA 55 | LEN | TYPE | SEQ | T_MS | PAYLOAD | CRC | BB
-
-AA 55 ve BB verinin içinde de geçebilir. Bu yüzden paketin bittiği yer LEN'den hesaplanır,
-paket ancak END ve CRC tutarsa kabul edilir. Tutmazsa paketin tamamı değil SADECE 1 bayt
-atılıp tekrar aranır: bozuk bir paketin arkasındaki sağlam paket böylece kaybolmaz.
+AA 55 verinin içinde de geçebilir. Bu yüzden çerçeve ancak uzunluk ve CRC tutarsa kabul edilir.
+Tutmazsa 45 baytın hepsi değil SADECE 1 bayt atılıp yeniden aranır: bozuk bir çerçevenin
+arkasındaki sağlam çerçeve böylece kaybolmaz.
 """
-import struct
 from typing import NamedTuple
 
-from common.protocol import packet as proto
+from ground_station import contract as c
 
-OVERHEAD = 13                  # SYNC 2 + LEN..T_MS 8 + CRC 2 + END 1
-MAX_UNKNOWN_LEN = 64           # bilinmeyen tipte LEN bundan büyükse sahte başlık say (boşuna bekleme)
 MAX_JUNK = 256                 # geçersiz bayt bu kadar birikince bildirilir (bellek büyümesin)
-
-# Bilinen tiplerin payload uzunluğu. LEN bozulursa hemen anlarız, boşuna beklemeyiz.
-KNOWN_LEN = {
-    proto.TYPE_TELEMETRY: struct.calcsize(proto.TELEMETRY_FMT),
-    proto.TYPE_HEARTBEAT: 3,
-    proto.TYPE_EVENT: 3,
-    proto.TYPE_CMD: 3,
-    proto.TYPE_ACK: 2,
-}
 
 
 class Chunk(NamedTuple):
-    ok: bool                   # True: CRC'si doğru tam çerçeve, False: geçersiz baytlar
+    ok: bool                   # True: CRC'si doğru tam çerçeve. False: geçersiz baytlar
     raw: bytes
-    reason: str = ""           # ok=False ise neden
+    reason: str = ""           # ok=False ise: NO_SYNC, BAD_LENGTH, CRC_ERROR, PARTIAL_FRAME
 
 
 class FrameBuffer:
@@ -38,48 +24,37 @@ class FrameBuffer:
         self._reason = ""
 
     def feed(self, data):
-        """Gelen baytları ekler, belli olan parçaları sırasıyla döndürür.
-        Her bayt tam olarak bir kez döner (kayıt eksiksiz olsun)."""
+        """Gelen baytları ekler, belli olan parçaları sırayla döndürür.
+        Her bayt tam olarak bir kez döner (ham kayıt eksiksiz olsun)."""
         self._buf += data
         out = []
         while True:
-            start = self._buf.find(proto.SYNC)
+            start = self._buf.find(c.SYNC)
             if start < 0:
-                # son bayt AA ise devamı (55) gelebilir, onu tut
-                keep = 1 if self._buf[-1:] == proto.SYNC[:1] else 0
-                self._discard(len(self._buf) - keep, "senkron yok", out)
+                keep = 1 if self._buf[-1:] == c.SYNC[:1] else 0   # sondaki AA'nın devamı gelebilir
+                self._discard(len(self._buf) - keep, "NO_SYNC", out)
                 break
-            if start > 0:
-                self._discard(start, "senkron yok", out)
-            if len(self._buf) < 4:
-                break                                  # LEN ve TYPE henüz gelmedi
-            length, ptype = self._buf[2], self._buf[3]
-            if ptype in KNOWN_LEN:
-                length_ok = length == KNOWN_LEN[ptype]
-            else:
-                length_ok = length <= MAX_UNKNOWN_LEN
-            if not length_ok:
-                self._discard(1, "LEN hatalı", out)
+            self._discard(start, "NO_SYNC", out)
+            if len(self._buf) < 3:
+                break                                  # uzunluk baytı henüz gelmedi
+            if self._buf[2] != c.FRAME_LEN:
+                self._discard(1, "BAD_LENGTH", out)
                 continue
-            total = length + OVERHEAD
-            if len(self._buf) < total:
-                break                                  # paket tamamlanmadı, bekle
-            raw = bytes(self._buf[:total])
-            if raw[-1] != proto.END:
-                self._discard(1, "END hatalı", out)
-                continue
-            if proto.crc16_ccitt_false(raw[2:-3]) != int.from_bytes(raw[-3:-1], "little"):
-                self._discard(1, "CRC hatalı", out)
+            if len(self._buf) < c.FRAME_SIZE:
+                break                                  # çerçeve tamamlanmadı, bekle
+            raw = bytes(self._buf[:c.FRAME_SIZE])
+            if c.crc16_ccitt_false(raw[2:43]) != int.from_bytes(raw[43:45], "little"):
+                self._discard(1, "CRC_ERROR", out)
                 continue
             self._flush_junk(out)
             out.append(Chunk(True, raw))
-            del self._buf[:total]
+            del self._buf[:c.FRAME_SIZE]
         return out
 
     def finish(self):
-        """Bağlantı bitti: elde kalan (yarım) baytları geçersiz olarak döndürür."""
+        """Bağlantı bitti: elde kalan yarım baytları geçersiz olarak döndürür."""
         out = []
-        self._discard(len(self._buf), "yarım paket", out)
+        self._discard(len(self._buf), "PARTIAL_FRAME", out)
         self._flush_junk(out)
         return out
 
@@ -88,7 +63,7 @@ class FrameBuffer:
             return
         self._junk += self._buf[:n]
         del self._buf[:n]
-        if self._reason in ("", "senkron yok"):        # ilk gerçek neden kalsın
+        if self._reason in ("", "NO_SYNC"):            # ilk gerçek neden kalsın
             self._reason = reason
         if len(self._junk) >= MAX_JUNK:
             self._flush_junk(out)
